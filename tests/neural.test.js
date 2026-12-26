@@ -16,6 +16,28 @@ test('los ajustes no cancelan ni duplican una inferencia que sigue trabajando',a
  let release,signal,frames=0;const {n}=client((url,options)=>url.endsWith('/reference')?Promise.resolve(response({reference_id:'id'})):(frames++,signal=options.signal,new Promise(r=>release=r)));
  n.submit(frame,points,ref,{},[]);await tick();const driver=n.driverId;n.reset(true);assert.equal(signal.aborted,false);assert.equal(n.driverId,driver);assert.equal(n.submit(frame,points,ref,{},[]),false);release(response({image:'stale',ms:100}));await tick();assert.equal(frames,1);assert.equal(n.last,null);
 });
+test('dos fotogramas pueden viajar por vídeo y una respuesta antigua no sustituye a la nueva',async()=>{
+ const {n,scope}=client(async()=>{throw new Error('No se debe usar HTTP');});const finishes=[];
+ n.reference=ref;n.token='prepared';n.engineInfo={patch_output:true,stream_protocol:1};
+ n.transport={ready:true,connect(){},request:()=>new Promise(resolve=>finishes.push(resolve))};
+ scope.document.createElement=()=>({width:320,height:320,getContext:()=>({drawImage(){}}),toBlob:fn=>fn({arrayBuffer:async()=>new ArrayBuffer(4)})});
+ assert.equal(n.submit(frame,points,ref,{},[],{capturedAt:1}),true);assert.equal(n.submit(frame,points,ref,{},[],{capturedAt:2}),true);assert.equal(n.submit(frame,points,ref,{},[]),false);
+ await tick();assert.equal(finishes.length,2);assert.equal(n.inFlight,2);
+ const result={image:'result',transport:'patch',texture_size:256,affine:[1,0,0,0,1,0],ms:4};finishes[1](result);await tick();assert.equal(n.last.capturedAt,2);
+ finishes[0](result);await tick();assert.equal(n.last.capturedAt,2);assert.equal(n.inFlight,0);assert.equal(n.busy,false);
+});
+test('el registro conserva solo el fotograma pendiente más reciente sin detecciones paralelas',async()=>{
+ const {n}=client(async()=>response({}));let release;const seen=[];
+ n.queueRegistration(async()=>{seen.push(1);await new Promise(r=>release=r);});
+ n.queueRegistration(async()=>seen.push(2));n.queueRegistration(async()=>seen.push(3));
+ assert.deepEqual(seen,[1]);release();await tick();assert.deepEqual(seen,[1,3]);assert.equal(n.registrationBusy,false);assert.equal(n.pendingRegistration,null);
+});
+test('la selección prefiere una expresión reciente y no revive una pose de hace 20 segundos',()=>{
+ const {n,scope}=client(async()=>response({}));scope.FacePose={basis:()=>({yaw:0,pitch:0})};
+ const expression=scope.PortraitQuality.expression(points),old={model:'hyperswap_1c_256',registered:true,received:1000,yaw:0,expression,requestMs:100},fresh={...old,received:1900,yaw:.015};
+ n.last=fresh;n.validCache.set(0,old);n.validCache.set(1,fresh);
+ assert.equal(n.select(points,640,2000,ref,480),fresh);assert.equal(n.select(points,640,22000,ref,480),null);
+});
 test('un motor ocupado espacia reintentos sin acumular fotogramas',async()=>{
  const {n}=client(async url=>url.endsWith('/reference')?response({reference_id:'id'}):{ok:false,status:429,json:async()=>({error:'ocupado',retry_ms:500})});const waits=[];
  for(let i=0;i<3;i++){n.next=0;n.submit(frame,points,ref,{},[]);await tick();waits.push(n.next-performance.now());assert.equal(n.busy,false);}assert.ok(waits[0]>450&&waits[1]>950&&waits[2]>1950);
@@ -30,8 +52,8 @@ test('un gesto nuevo no sustituye toda la textura neuronal por una fotografía',
 test('volver a ambos perfiles reutiliza inmediatamente una identidad ya generada y rechaza otra referencia',()=>{
  let requests=0;const {n,scope}=client(async()=>{requests++;return response({});});scope.FacePose={basis:p=>({yaw:p.yaw||0,pitch:0})};const reference={...ref,uid:'persistent'},keys=[-.7,0,.7].map(yaw=>({model:'hyperswap_1c_256',referenceId:'persistent',registered:true,received:1000,yaw,pitch:0,expression:scope.PortraitQuality.expression(points),requestMs:150}));
  n.last=keys[2];keys.forEach((key,i)=>n.validCache.set(i,key));
- for(const [i,yaw]of [[0,-.7],[2,.7],[1,0]]){const p=points.map(v=>({...v}));p.yaw=yaw;assert.equal(n.select(p,640,20000,reference,480),keys[i]);}
- assert.equal(requests,0);assert.equal(n.select(points,640,20000,{...reference,uid:'other'},480),null);assert.equal(n.select(points,640,47000,reference,480),null);
+ for(const [i,yaw]of [[0,-.7],[2,.7],[1,0]]){const p=points.map(v=>({...v}));p.yaw=yaw;assert.equal(n.select(p,640,1600,reference,480),keys[i]);}
+ assert.equal(requests,0);assert.equal(n.select(points,640,1600,{...reference,uid:'other'},480),null);assert.equal(n.select(points,640,3000,reference,480),null);
 });
 test('neural: un solo fotograma en vuelo y la referencia se reutiliza',async()=>{
   let refs=0,frames=0;const {n,completed}=client(async url=>{if(url.endsWith('/reference')){refs++;return response({reference_id:'test-reference'});}frames++;return response({image:'result',ms:20,provider:'CPUExecutionProvider'});});
@@ -94,8 +116,8 @@ test('neural: un registro lento refina la textura actual sin contar otra generac
 test('neural: un registro lento conserva una textura válida sin modificar la generación nueva',async()=>{
   let finish,analyses=0;const {n}=client(async url=>url.endsWith('/reference')?response({reference_id:'id'}):response({image:'preview',ms:50}),null,async(_image,crop)=>++analyses===1?new Promise(resolve=>{finish=()=>resolve(crop.uv.map(p=>({...p,x:p.x+.003})));}):crop.uv,true);
   n.submit(frame,points,ref,{},[]);await new Promise(r=>setTimeout(r,30));const old=n.last;
-  n.submit(frame,points,ref,{},[]);await tick();await tick();const current=n.last,uv=current.uv;
-  assert.notEqual(old,current);finish();await tick();assert.equal(n.last,current);assert.equal(current.uv,uv);assert.equal(old.registered,true);assert.equal(n.validCache.size,1);assert.equal([...n.validCache.values()][0],current);
+  n.submit(frame,points,ref,{},[]);await tick();await tick();const current=n.last;
+  assert.notEqual(old,current);assert.equal(analyses,1);assert.equal(current.registered,false);finish();await tick();await tick();assert.equal(n.last,current);assert.equal(current.registered,true);assert.equal(old.registered,true);assert.equal(n.validCache.size,1);assert.equal([...n.validCache.values()][0],current);
 });
 test('proxy: rechaza cuerpo inválido y origen ajeno antes de llamar al motor',async()=>{
   const {app}=require('../server'),server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));

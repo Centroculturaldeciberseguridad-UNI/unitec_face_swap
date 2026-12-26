@@ -134,7 +134,9 @@ app.use((error, req, res, next) => {
   res.status(error.status || 500).json({ error: error.type === 'entity.too.large' ? 'La foto es demasiado grande.' : (error.status ? error.message : 'No se pudo completar la operación. Inténtalo de nuevo.') });
 });
 if (require.main === module) {
-  app.listen(process.env.PORT || 3000, '0.0.0.0', () => console.log('Another Face listo'));
+  const server=require('node:http').createServer(app);
+  require('./neural-stream-proxy').attachNeuralStream(server);
+  server.listen(process.env.PORT || 3000, '0.0.0.0', () => console.log('Another Face listo'));
   setInterval(() => {
     const now = Date.now();
     for (const [key, expiry] of sessions) if (expiry < now) sessions.delete(key);

@@ -7,3 +7,4 @@ coloredlogs>=15,<16
 flatbuffers>=25,<26
 packaging>=24,<27
 sympy>=1.13,<1.15
+-r requirements-stream.txt

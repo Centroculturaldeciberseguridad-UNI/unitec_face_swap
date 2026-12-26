@@ -1,5 +1,9 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),B=require('../public/portrait-blend');
+test('la exposición conserva las sombras y protege la cavidad oral',()=>{
+ assert.ok(B.exposure(.15,-.25,.6)>.07);assert.equal(B.exposure(.8,-.25,.6,0),.8);
+ assert.ok(Math.abs(B.exposure(.3,-.25,.6)/B.exposure(.15,-.25,.6)-2)<1e-8);
+});
 test('natural mantiene la exposición de cámara y acerca el matiz a la foto',()=>{const source={mean:[.85,-.02,.08]},camera={mean:[.45,.04,.02]},ref={mean:[.95,-.01,.06]},t=B.tone(source,camera,'natural',.65,ref),mean=source.mean.map((v,i)=>v+t[i]);assert.ok(Math.abs(mean[0]-camera.mean[0])<=.0350001);for(let i=1;i<3;i++)assert.ok(Math.abs(mean[i]-ref.mean[i])<Math.abs(camera.mean[i]-ref.mean[i]));});
 test('dos referencias con distinta exposición se acercan al mismo tono de cámara',()=>{const target={mean:[.6,.02,.04]},a={mean:[.85,-.01,.09]},b={mean:[.55,.04,.03]},first=B.tone(a,target,'camera'),second=B.tone(b,target,'camera');for(let i=0;i<3;i++)assert.ok(Math.abs(a.mean[i]+first[i]-b.mean[i]-second[i])<.05);});
 test('la integración reduce el salto de color con límites de luz y matiz',()=>{const source={mean:[.8,-.02,.08]},target={mean:[.3,.01,.03]},t=B.tone(source,target,'camera');assert.ok(t[0]<0&&t[0]>=-.48);assert.ok(t[1]>0&&t[2]<0);assert.deepEqual(B.tone(null,target),[0,0,0]);});

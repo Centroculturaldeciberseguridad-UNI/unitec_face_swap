@@ -20,7 +20,7 @@
    gl.attachShader(p,compile(gl.VERTEX_SHADER,'attribute vec2 position;varying vec2 uv;void main(){uv=vec2((position.x+1.)*.5,(1.-position.y)*.5);gl_Position=vec4(position,0.,1.);}'));
    gl.attachShader(p,compile(gl.FRAGMENT_SHADER,`precision mediump float;
     varying vec2 uv;uniform sampler2D video;uniform sampler2D mask;uniform sampler2D origin;
-    uniform float mirror;uniform float age;uniform vec3 faceOffset;uniform vec3 bodyOffset;uniform vec2 texel;
+    uniform float mirror;uniform float age;uniform float sourceLuma;uniform vec3 bodyOffset;uniform vec2 texel;
     vec3 current(vec2 p){return texture2D(video,vec2(mix(p.x,1.-p.x,mirror),p.y)).rgb;}
     void main(){
      vec2 skin=texture2D(mask,uv).rg;
@@ -37,7 +37,8 @@
      // producía ojos blancos y una máscara incluso mientras se esperaba IA.
      float alpha=coverage*gate;
      vec3 shift=bodyOffset;
-     float y=dot(color,vec3(.299,.587,.114))+shift.x;
+     float gain=clamp((sourceLuma+shift.x)/max(sourceLuma,.04),.55,1.6);
+     float y=dot(color,vec3(.299,.587,.114))*gain;
      float u=dot(color,vec3(-.168736,-.331264,.5))+shift.y;
      float v=dot(color,vec3(.5,-.418688,-.081312))+shift.z;
      vec3 corrected=clamp(vec3(y+1.402*v,y-.344136*u-.714136*v,y+1.772*u),0.,1.);
@@ -45,13 +46,13 @@
     }`));
    gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error('No se pudo enlazar la piel visible.');gl.useProgram(p);
    const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);const loc=gl.getAttribLocation(p,'position');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
-   this.uniforms=Object.fromEntries(['mirror','age','faceOffset','bodyOffset','texel'].map(k=>[k,gl.getUniformLocation(p,k)]));
+   this.uniforms=Object.fromEntries(['mirror','age','sourceLuma','bodyOffset','texel'].map(k=>[k,gl.getUniformLocation(p,k)]));
    this.textures=['video','mask','origin'].map((name,i)=>{gl.uniform1i(gl.getUniformLocation(p,name),i);gl.activeTexture(gl.TEXTURE0+i);const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);for(const key of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,key,gl.LINEAR);for(const key of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,key,gl.CLAMP_TO_EDGE);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));return t;});
    this.sizes=[];this.epoch=0;this.reset();
   }
-  reset(){this.epoch++;this.ready=false;this.failed=false;this.sampleAt=-Infinity;this.sampleYaw=0;this.next=0;this.faceTone=null;this.bodyTone=null;this.shiftFace=[0,0,0];this.shiftBody=[0,0,0];this.lastDraw=null;this.hide();}
+  reset(){this.epoch++;this.ready=false;this.failed=false;this.sampleAt=-Infinity;this.sampleYaw=0;this.next=0;this.faceTone=null;this.bodyTone=null;this.shiftBody=[0,0,0];this.videoTimes=[];this.lastDraw=null;this.hide();}
   hide(){this.canvas.hidden=true;}
-  upload(unit,image){const gl=this.gl,w=image.videoWidth||image.width,h=image.videoHeight||image.height;gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,this.textures[unit]);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);if(this.sizes[unit]?.[0]===w&&this.sizes[unit]?.[1]===h)gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,image);else{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);this.sizes[unit]=[w,h];}}
+  upload(unit,image){if(image.videoWidth){if(this.videoTimes[unit]===image.currentTime)return;this.videoTimes[unit]=image.currentTime;}const gl=this.gl,w=image.videoWidth||image.width,h=image.videoHeight||image.height;gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,this.textures[unit]);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);if(this.sizes[unit]?.[0]===w&&this.sizes[unit]?.[1]===h)gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,image);else{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);this.sizes[unit]=[w,h];}}
   accept(data,image,stamp,yaw=0){
    const mask=this.mask||(this.mask=document.createElement('canvas'));if(mask.width!==data.width||mask.height!==data.height){mask.width=data.width;mask.height=data.height;this.maskPixels=null;}
    const x=mask.getContext('2d'),pixels=this.maskPixels||(this.maskPixels=x.createImageData(mask.width,mask.height)),rgba=pixels.data;
@@ -77,8 +78,8 @@
    const age=1-smooth(1800,4000,now-this.sampleAt);if(age<=0){this.hide();return false;}
    const gl=this.gl;gl.useProgram(this.program);if(this.canvas.width!==frame.width||this.canvas.height!==frame.height){this.canvas.width=frame.width;this.canvas.height=frame.height;}
    const desired=offsets(settings.sceneTone?.mean||this.faceTone,this.bodyTone,reference.mean,settings.colorMode||'natural',settings.colorMix??.65),dt=this.lastDraw===null?1000:clamp(now-this.lastDraw,1,100),alpha=1-Math.exp(-dt/180);this.lastDraw=now;
-   for(let i=0;i<3;i++){this.shiftFace[i]+=(desired.face[i]-this.shiftFace[i])*alpha;this.shiftBody[i]+=(desired.body[i]*clamp(settings.amount??1,0,1)-this.shiftBody[i])*alpha;}
-   this.upload(0,frame.video||frame);gl.uniform1f(this.uniforms.mirror,frame.video&&frame.mirror?1:0);gl.uniform1f(this.uniforms.age,age);gl.uniform2f(this.uniforms.texel,1/this.mask.width,1/this.mask.height);gl.uniform3fv(this.uniforms.faceOffset,this.shiftFace);gl.uniform3fv(this.uniforms.bodyOffset,this.shiftBody);
+   for(let i=0;i<3;i++)this.shiftBody[i]+=(desired.body[i]*clamp(settings.amount??1,0,1)-this.shiftBody[i])*alpha;
+   this.upload(0,frame.video||frame);gl.uniform1f(this.uniforms.mirror,frame.video&&frame.mirror?1:0);gl.uniform1f(this.uniforms.age,age);gl.uniform1f(this.uniforms.sourceLuma,(settings.sceneTone?.mean||this.faceTone||this.bodyTone)?.[0]||.5);gl.uniform2f(this.uniforms.texel,1/this.mask.width,1/this.mask.height);gl.uniform3fv(this.uniforms.bodyOffset,this.shiftBody);
    gl.viewport(0,0,frame.width,frame.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
    const [x0,y0,x1,y1]=this.bounds,left=Math.floor(x0*frame.width),right=Math.ceil(x1*frame.width),top=Math.floor(y0*frame.height),bottom=Math.ceil(y1*frame.height);gl.enable(gl.SCISSOR_TEST);gl.scissor(left,frame.height-bottom,right-left,bottom-top);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);gl.disable(gl.SCISSOR_TEST);this.canvas.hidden=false;if(ctx)ctx.drawImage(this.canvas,0,0);return true;
   }

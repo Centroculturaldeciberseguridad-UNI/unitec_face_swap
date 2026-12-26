@@ -165,7 +165,14 @@
       if(!this.swapDeltas)this.swapDeltas=new WeakMap();
       if(!this.swapDeltas.has(key)){
         const input=key.inputUV.slice(0,468).map(p=>({x:p.x*key.textureW,y:p.y*key.textureH})),b=A.basis(input),generated=key.generatedPoints;
-        this.swapDeltas.set(key,input.map((p,i)=>{const dx=generated[i].x-p.x,dy=generated[i].y-p.y;return {x:(dx*b.x.x+dy*b.x.y)/b.scale,y:(dx*b.y.x+dy*b.y.y)/b.scale};}));
+        const delta=input.map((p,i)=>{const dx=generated[i].x-p.x,dy=generated[i].y-p.y;return {x:(dx*b.x.x+dy*b.x.y)/b.scale,y:(dx*b.y.x+dy*b.y.y)/b.scale};});
+        // La abertura de ojos y boca pertenece al instante de cámara. Un error
+        // de expresión del modelo no debe convertirse en una nueva deformación.
+        for(const ids of [...A.EYES,A.LIPS]){
+          const center=ids.reduce((v,i)=>({x:v.x+delta[i].x/ids.length,y:v.y+delta[i].y/ids.length}),{x:0,y:0});
+          for(const i of ids)delta[i]={x:clamp(delta[i].x,center.x-.012,center.x+.012),y:center.y};
+        }
+        this.swapDeltas.set(key,delta);
       }
       const b=A.basis(live),desired=this.swapDeltas.get(key),stamp=live.stamp??now,strength=clamp(amount,0,1),closed=Mouth.isClosed(live),update=this.swapStamp!==stamp||this.swapKey!==key||this.swapAmount!==strength||this.swapContour!==this.allowContour;
       if(!this.swapOffsets||this.swapIdentity!==key.referenceId){this.swapOffsets=desired.map(()=>({x:0,y:0}));this.swapTime=null;this.swapIdentity=key.referenceId;}
@@ -260,7 +267,7 @@
     return ids.map(id=>{const p=live[id],d=destination[id],dx=p.x-b.origin.x,dy=p.y-b.origin.y,l=Math.max(Math.hypot(dx,dy),1),extra=reach+distance(p,d);return {id,source:{x:p.x+dx/l*extra,y:p.y+dy/l*extra},destination:{x:p.x+dx/l*extra,y:p.y+dy/l*extra}};});
   }
   function silhouetteEdges(points,ids,scale){
-    return points.slice(0,468).map(p=>{let nearest=Infinity;for(let k=0;k<ids.length;k++){const a=points[ids[k]],b=points[ids[(k+1)%ids.length]],dx=b.x-a.x,dy=b.y-a.y,t=clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/Math.max(dx*dx+dy*dy,1e-8),0,1);nearest=Math.min(nearest,Math.hypot(p.x-a.x-t*dx,p.y-a.y-t*dy));}return nearest/Math.max(scale,1);});
+    return points.slice(0,468).map(p=>{let nearest=Infinity;for(let k=0;k<ids.length;k++){const a=points[ids[k]],b=points[ids[(k+1)%ids.length]],dx=b.x-a.x,dy=b.y-a.y,t=clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/Math.max(dx*dx+dy*dy,1e-8),0,1);nearest=Math.min(nearest,(p.x-a.x-t*dx)**2+(p.y-a.y-t*dy)**2);}return Math.sqrt(nearest)/Math.max(scale,1);});
   }
   const api={OVAL,HOLES,smooth,ringDistances,contourDistances,featureRegions,featureAmounts,anchorGeometry,registeredUV,textureTransition,expression,identityProfile,constrainGeometry,constrainMorph3D,IdentityShape,contourSkirt,alignedUV,silhouetteIds,silhouetteSkirt,silhouetteEdges};
   root.PortraitQuality=api;if(typeof module!=='undefined')module.exports=api;

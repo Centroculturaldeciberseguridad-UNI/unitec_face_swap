@@ -20,3 +20,7 @@ test('seguimiento perdido, reinicio o coordenadas inválidas retiran el rostro a
  const m=new NeuralMotion();m.update(face(),100);assert.equal(m.predict(801),null);m.reset();assert.equal(m.predict(120),null);
  const bad=face();bad[2].x=NaN;m.update(bad,130);assert.equal(m.current,null);
 });
+test('una detección de 450 ms no llega caducada y la visibilidad cubre su cadencia sin predicción larga',()=>{
+ const m=new NeuralMotion(),p=face();m.update(p,0,640,p,450);assert.ok(m.predict(451));assert.ok(m.predict(850));m.update(p.map(q=>({...q,x:q.x+10})),450,640,p,900);assert.ok(m.predict(1300));assert.equal(m.predict(1800),null);
+ const out=m.predict(1200);assert.ok(A.basis(out).origin.x-A.basis(m.current.points).origin.x<=m.current.basis.scale*3*.04+.001);assert.ok(m.fps>2&&m.fps<2.3);
+});

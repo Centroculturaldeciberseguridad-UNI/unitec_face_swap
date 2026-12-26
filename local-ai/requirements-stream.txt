@@ -1,0 +1,2 @@
+# Transporte binario. Separado para reparar entornos existentes sin reinstalar CUDA.
+websockets==15.0.1

@@ -1,8 +1,10 @@
 'use strict';
 const {spawn}=require('node:child_process'),fs=require('node:fs'),path=require('node:path'),dotenv=require('dotenv');
 const {validToken}=require('../ai-connection');
+const {prepareAIStream}=require('./prepare-ai-stream');
 const root=path.resolve(__dirname,'..'),config=path.join(root,'.env.ai');
 function startWorker(){
+  if(process.platform==='win32'&&root.length>100)throw new Error('Ruta demasiado larga. Copia el proyecto fuera de WhatsApp a una carpeta corta y ejecuta el instalador allí con un entorno nuevo; conserva .env.ai y los modelos.');
   if(!fs.existsSync(config))throw new Error('Primero ejecuta npm.cmd run setup:remote para crear la clave privada.');
   const settings=dotenv.parse(fs.readFileSync(config));
   if(!validToken(settings.ANOTHERFACE_AI_TOKEN||''))throw new Error('La clave de .env.ai no es válida. Consulta MIGRAR-RENDER.md.');
@@ -11,6 +13,7 @@ function startWorker(){
   const models=process.env.ANOTHERFACE_MODELS||path.join(root,'local-ai/models'),manifest=JSON.parse(fs.readFileSync(path.join(root,'local-ai/models.json')));
   if(manifest.filter(item=>!item.optional).some(item=>{try{return fs.statSync(path.join(models,item.name)).size!==item.bytes;}catch{return true;}}))throw new Error('Faltan modelos completos. Libera espacio y ejecuta .venv-ai\\Scripts\\python.exe local-ai\\download_models.py.');
   const env={...process.env,ANOTHERFACE_AI_TOKEN:settings.ANOTHERFACE_AI_TOKEN,ANOTHERFACE_REQUIRE_AUTH:'1'};
+  if(!prepareAIStream(python,root,env))throw new Error('El motor no arrancó. Repara WebSocket antes de abrir el túnel.');
   const child=spawn(python,['-u',path.join(root,'local-ai/service.py')],{cwd:root,env,stdio:'inherit',shell:false});
   let stopping=false,polling=false,reported=false,attempts=0;
   const stop=()=>{if(stopping)return;stopping=true;clearInterval(timer);if(child.exitCode===null)child.kill();};
@@ -19,7 +22,7 @@ function startWorker(){
     try{
       const r=await fetch('http://127.0.0.1:8766/healthz',{headers:{Authorization:'Bearer '+settings.ANOTHERFACE_AI_TOKEN},signal:AbortSignal.timeout(1500)});
       if(r.status===401){console.error('El puerto 8766 lo ocupa otro motor con una clave distinta. Detén la sesión anterior y vuelve a iniciar.');stop();process.exitCode=1;return;}
-      if(r.ok){const data=await r.json();if(data.ready&&data.auth_required){reported=true;clearInterval(timer);console.log('Motor protegido disponible en 127.0.0.1:8766 · '+data.provider);console.log('Deja esta terminal abierta y ejecuta iniciar-tunel-ia.bat en otra terminal.');}}
+      if(r.ok){const data=await r.json();if(data.ready&&data.auth_required){reported=true;clearInterval(timer);console.log('Motor protegido disponible en 127.0.0.1:8766 · '+data.provider);if(data.gpu_info?.name)console.log('GPU NVIDIA: '+data.gpu_info.name+' · dispositivo CUDA '+data.device);if(data.acceleration_warning)console.warn(data.acceleration_warning);console.log('Deja esta terminal abierta y ejecuta iniciar-tunel-ia.bat en otra terminal.');}}
     }catch{}finally{polling=false;if(++attempts>=120){clearInterval(timer);console.log('El motor sigue cargando. Revisa los mensajes de Python antes de abrir el túnel.');}}
   },1000);
   child.once('error',e=>{console.error(e.message);stop();process.exitCode=1;});

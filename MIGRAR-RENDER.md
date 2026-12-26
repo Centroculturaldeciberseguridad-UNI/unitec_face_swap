@@ -1,6 +1,10 @@
 # Another Face: página en Render e IA en tu PC
 
-**Actualización 1.16.0:** seguimiento temporal, proporciones 3D y tono común entre perfiles. Reutiliza modelos, entorno y claves. Actualiza también Render y recarga. La cabecera y engine_version deben mostrar 1.16.0; protocolo 5 y caché v19. Consulta [MEJORAS-RETRATO.md](MEJORAS-RETRATO.md).
+**Error de DLL cuDNN en Windows:** con el motor detenido ejecuta `reparar-cuda-ia.bat` después de actualizar los archivos. Conserva `.env.ai`, `.venv-ai` y los modelos. Detalles en [MEJORAS-RETRATO.md](MEJORAS-RETRATO.md).
+
+**Actualización 1.19.1:** Vídeo binario WebSocket, objetivo 60 FPS y detalle GFPGAN opcional en la PC RTX. Conserva modelos y claves; actualiza también Render y recarga. La cabecera y engine_version deben mostrar 1.19.1; protocolo 5 y caché v24. Consulta [MEJORAS-RETRATO.md](MEJORAS-RETRATO.md).
+
+Si aparece `No supported WebSocket library detected`, detén el motor y ejecuta `reparar-video-ia.bat`. El arranque de 1.19.1 comprueba esta dependencia de Python antes de cargar CUDA; `npm.cmd ci` solo instala dependencias Node.
 
 La conexión introducida en 1.5.0 permite separar la página del motor neuronal. Render sirve la web y transmite las solicitudes al motor de tu PC mediante un túnel HTTPS. La PC ejecuta ArcFace y el modelo de intercambio instalado con el proveedor disponible; el navegador conserva el seguimiento y la composición en vivo. Puedes abrir la web desde un celular con cámara y HTTPS.
 
@@ -23,7 +27,7 @@ Si faltan programas o el runtime de Python, sigue primero [INICIO-RAPIDO.md](INI
 .\instalar-ia-local.bat
 ```
 
-El instalador crea `.venv-ai`; no necesitas activarlo ni crearlo manualmente. Espera a que termine correctamente. Si ya tienes la instalación completa y solo actualizaste el código, basta con `npm.cmd ci`.
+El instalador crea `.venv-ai`; no necesitas activarlo ni crearlo manualmente. Espera a que termine correctamente. En RTX 5060 utiliza `preparar-rtx-ia.bat` para actualizar dependencias CUDA y añadir GFPGAN. Si solo actualizas la web, ejecuta `npm.cmd ci`.
 
 **Si antes apareció “No space left on device”, la instalación no terminó.** Libera varios GB para los modelos, las bibliotecas y la caché del instalador antes de repetirlo. La descarga verifica y reutiliza los modelos completos. No borres el InSwapper que ya terminó; el descargador sustituye el archivo parcial de ArcFace cuando dispone del archivo completo. Si las dependencias ya están instaladas y solo falta el modelo:
 
@@ -54,7 +58,7 @@ Este iniciador selecciona HyperSwap completo y, de lo contrario, InSwapper. Para
 Motor protegido disponible en 127.0.0.1:8766 · proveedor
 ```
 
-El proveedor real puede ser `DmlExecutionProvider`, `CUDAExecutionProvider` o `CPUExecutionProvider`. El instalador habitual prepara DirectML en Windows. Para una NVIDIA compatible puedes detener el motor, ejecutar `.\optimizar-ia-local.bat --cuda` y volver a iniciarlo. Consulta [IA-LOCAL.md](IA-LOCAL.md) para las variantes y sus requisitos. Que el proveedor sea GPU no implica que todas las operaciones se ejecuten en ella.
+El proveedor real puede ser `DmlExecutionProvider`, `CUDAExecutionProvider` o `CPUExecutionProvider`. En Windows el instalador detecta NVIDIA mediante nvidia-smi y elige CUDA; en los demás equipos prepara DirectML. Para una RTX detén el motor, ejecuta `.\preparar-rtx-ia.bat` una vez e inicia con `.\iniciar-rtx-ia.bat`. Este arranque exige CUDA; si falla no continúa silenciosamente en CPU. `GPU 0` significa índice de dispositivo, no 0 % de actividad. Consulta [IA-LOCAL.md](IA-LOCAL.md) para las variantes y sus requisitos. Que el proveedor sea GPU no implica que todas las operaciones se ejecuten en ella.
 
 No inicies `start:ai` a la vez: ese comando también intenta ocupar el puerto del motor. Si ya lo usabas, detén primero su terminal. El worker exige la clave antes de leer imágenes y sigue escuchando solo en la interfaz local.
 

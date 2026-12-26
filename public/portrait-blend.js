@@ -15,6 +15,10 @@
   const mean=target(camera?.mean,(reference||source).mean,mode,referenceAmount);if(!mean)return [0,0,0];
   return mean.map((v,i)=>clamp(v-source.mean[i],i?-.16:-.48,i?.16:.48));
  }
+ function exposure(value,change,sourceMean,skinWeight=1){
+  const gain=clamp((sourceMean+change)/Math.max(sourceMean,.04),.55,1.6);
+  return clamp(value*(1+(gain-1)*clamp(skinWeight,0,1)),0,1);
+ }
  class ToneFilter{
   constructor(){this.value=[0,0,0];this.time=null;}
   update(desired,now){const dt=this.time===null?33:clamp(now-this.time,0,250);this.time=now;const a=1-Math.exp(-dt/420);this.value=this.value.map((v,i)=>v+(desired[i]-v)*a);return this.value;}
@@ -38,5 +42,5 @@
   if(!enabled)return 0;const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
   return smooth(.065,.20,opening)*(1-smooth(1.,1.28,Math.abs(yaw)));
  }
- const api={target,tone,ToneFilter,SceneTone,interiorWeight};root.PortraitBlend=api;if(typeof module!=='undefined')module.exports=api;
+ const api={target,tone,exposure,ToneFilter,SceneTone,interiorWeight};root.PortraitBlend=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

@@ -1,5 +1,13 @@
 # Dependencias y modelos de terceros
 
+## GFPGAN 1.4 (restauración opcional desde 1.18)
+
+Código original: https://github.com/TencentARC/GFPGAN, Apache-2.0. Copyright (c) 2021, Xintao Wang. El texto Apache 2.0 está incluido en `public/vendor/LICENSE-APACHE-2.0.txt`.
+
+Se descarga explícitamente la exportación `gfpgan_1.4.onnx` de FaceFusion models-3.0.0, revisión `728b9659bd9691bf32cbf7f61af478d94b7ba81e`: https://huggingface.co/facefusion/models-3.0.0/blob/728b9659bd9691bf32cbf7f61af478d94b7ba81e/gfpgan_1.4.onnx. Tamaño: 340299087 bytes. SHA-256: `accc4757b26bdb89b32b4d3500d4f79c9dff97c1dd7c7104bf9dcb95e3311385`. Los pesos no se incluyen en el ZIP.
+
+La integración usa alineación FFHQ a 512, entrada RGB en −1 a 1 y salida RGB en −1 a 1. Se consultó el contrato de exportación en https://github.com/facefusion/facefusion/blob/master/facefusion/processors/modules/face_enhancer/core.py. No se incorpora la aplicación FaceFusion. Another Face mezcla detalle acotado, protege ojos e interior oral y conserva la iluminación de la salida original. La restauración no cambia los términos de los modelos de intercambio o reconocimiento.
+
 ## MediaPipe Face Mesh
 
 Paquete de Google @mediapipe/face_mesh, versión 0.4.1633559619. Se incluye la distribución publicada en https://registry.npmjs.org/@mediapipe/face_mesh/-/face_mesh-0.4.1633559619.tgz, sin modificar sus archivos. Licencia Apache 2.0, indicada en public/vendor/face-mesh/package.json. Conserva los avisos incluidos en la distribución.

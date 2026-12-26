@@ -1,6 +1,10 @@
-# IA local en Another Face 1.16.0
+# IA local en Another Face 1.19.1
 
-Intercambio neuronal conserva HyperSwap 256 o InSwapper 128. Esta entrega añade seguimiento VIDEO en un recorte estable, proporciones calibradas, matiz común entre perfiles y prioridad de respuesta al girar. Reutiliza pesos y entorno. LivePortrait sigue como opción fotográfica explícita. Consulta [MEJORAS-RETRATO.md](MEJORAS-RETRATO.md).
+**Error de DLL cuDNN en Windows:** con el motor detenido ejecuta `reparar-cuda-ia.bat` después de actualizar los archivos. Conserva `.env.ai`, `.venv-ai` y los modelos. Detalles en [MEJORAS-RETRATO.md](MEJORAS-RETRATO.md).
+
+En RTX 5060, ejecuta `preparar-rtx-ia.bat` una vez. Incluye HyperSwap, restauración GFPGAN opcional a 512 y diagnóstico CUDA. La entrega añade vídeo binario persistente y objetivo de 60 FPS; la tasa real se mide en cada equipo. Consulta [MEJORAS-RETRATO.md](MEJORAS-RETRATO.md) para actualizar sin perder modelos o claves.
+
+Intercambio neuronal utiliza HyperSwap 256 o InSwapper 128. Esta entrega añade configuración CUDA verificada para RTX y reduce el trabajo redundante de CPU y las texturas antiguas. LivePortrait sigue como opción fotográfica explícita. Consulta [MEJORAS-RETRATO.md](MEJORAS-RETRATO.md).
 
 ## Primera instalación en Windows
 
@@ -17,7 +21,7 @@ Avatar fotográfico y los filtros del navegador funcionan sin Python con `npm.cm
 
 ## Actualizar en la misma PC
 
-Detén el motor con Ctrl + C, reemplaza el código y conserva `.env`, `.env.ai`, `.venv-ai` y `local-ai/models`. Ejecuta `npm.cmd ci`. No hace falta reinstalar los paquetes de GPU por una actualización de código.
+Detén el motor con Ctrl + C, reemplaza el código y conserva `.env`, `.env.ai`, `.venv-ai` y `local-ai/models`. Ejecuta `npm.cmd ci`. Si ya usas CUDA de esta entrega, no hace falta reinstalarlo por cambios posteriores de código. Para migrar una NVIDIA desde DirectML o CUDA antiguo ejecuta preparar-rtx-ia.bat una vez.
 
 HyperSwap opcional:
 
@@ -49,32 +53,32 @@ Actualiza también Render para el protocolo 5. Mantén el mismo token; cambia la
 
 ## Proveedores y aceleración
 
-El instalador habitual prepara DirectML en Windows. Si una GPU compatible no puede inicializar o ejecutar la sesión, se intenta CPU y se informa del proveedor realmente cargado. Algunas operaciones pueden caer en CPU aunque la sesión anuncie GPU.
-
-Para cambiar de runtime, con los procesos detenidos:
+El instalador detecta NVIDIA mediante `nvidia-smi` y prepara CUDA; si no encuentra NVIDIA prepara DirectML. Para una RTX, incluido el caso de la RTX 5060:
 
 ```powershell
-.\optimizar-ia-local.bat --cpu
+.\preparar-rtx-ia.bat
+.\iniciar-rtx-ia.bat
 ```
 
-O con una NVIDIA y controlador compatibles:
+Detén antes cualquier motor. El primer comando instala ONNX Runtime GPU 1.26.0, bibliotecas CUDA 12.8 o posteriores de la rama 12 y cuDNN 9.7 o posterior de la rama 9, prepara HyperSwap y verifica nodos CUDA ejecutando el modelo real. Necesita espacio para bibliotecas y caché; no cambia `.env.ai`. Requiere un controlador NVIDIA compatible con esas bibliotecas. No instala ni actualiza el controlador de Windows.
+
+El arranque RTX exige CUDA y no acepta un motor CPU. La preferencia se conserva localmente en `.ai-runtime.json`, excluido de Git. El nombre y la memoria de la NVIDIA se consultan al controlador y se muestran si está disponible; `GPU 0` es el índice. El diagnóstico muestra el proveedor real y el número de eventos de nodos por proveedor, sin confundirlos con porcentajes.
+
+Prueba local en la misma laptop, con el motor anterior detenido:
 
 ```powershell
-.\optimizar-ia-local.bat --cuda
+.\iniciar-rtx-ia.bat --local
 ```
 
-Sin argumentos, el optimizador prepara DirectML. El cambio afecta al entorno aislado, no a la clave. CUDA requiere espacio y bibliotecas adicionales. No se han probado aquí CUDA o DirectML en una GPU física. LivePortrait tiene operaciones y memoria muy distintas a InSwapper: que funcione un modelo no garantiza la misma velocidad en otro.
+Abre `http://localhost:3000`. Este modo usa el motor local directamente y comparte la clave de `.env.ai` entre la web y Python. Para volver a Render detén esa terminal e inicia `.\iniciar-rtx-ia.bat` y el túnel en otra terminal.
 
-Configuración avanzada de la sesión:
+Para medir sin duplicar sesiones, detén el motor y ejecuta:
 
 ```powershell
-$env:ANOTHERFACE_PROVIDER="auto"
-$env:ANOTHERFACE_GPU_DEVICE="0"
-$env:ANOTHERFACE_THREADS="4"
-npm.cmd run start:worker
+.\diagnosticar-ia.bat
 ```
 
-El proveedor admite auto, cuda, dml y cpu; los hilos, de 1 a 8. No se detecta automáticamente cuál GPU física es más rápida. Más hilos compiten con el navegador y no siempre mejoran los FPS.
+Para elegir expresamente otro runtime usa `.\instalar-ia-local.bat --dml` o `--cpu`. El instalador guarda esa elección después de probar el modelo. El arranque ordinario conserva la alternativa CPU con aviso; el arranque RTX estricto no la permite. Algunas operaciones de control o forma pueden seguir en CPU aunque el modelo use CUDA.
 
 ## Flujo de procesamiento
 
@@ -120,6 +124,6 @@ npm.cmd test
 .\.venv-ai\Scripts\python.exe -m unittest discover -s local-ai -p "test_*.py" -v
 ```
 
-Las pruebas de esta entrega incluyen ROI, exposición acotada, superficie curva y gestos sobre cámara, además de las del motor Python. Los ensayos completos de navegador utilizaron cámara simulada, modelos reales en CPU y Supabase simulado. No verifican tu GPU, tus credenciales ni un despliegue público.
+Pasan 150 pruebas JavaScript y 69 Python. Se probaron modelos reales HyperSwap y GFPGAN, seguimiento, transporte binario, composición WebGL y foto en Chromium con cámara simulada y CPU/SwiftShader. La restauración completa también se comprobó en CPU mediante una configuración de prueba; el arranque normal la reserva a CUDA. No se ha medido la RTX 5060, su cámara física ni el despliegue Render/Cloudflare del usuario. Consulta RENDIMIENTO.md para separar integración de FPS medidos.
 
 Los pesos se descargan explícitamente con revisión, tamaño y SHA-256 en `local-ai/models.json`; no se incluyen en el ZIP. ArcFace/InSwapper son de investigación no comercial; HyperSwap indica ResearchRAIL-MS. LaMa indica Apache 2.0. El código original LivePortrait es MIT, con condiciones separadas para componentes de terceros. Consulta [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

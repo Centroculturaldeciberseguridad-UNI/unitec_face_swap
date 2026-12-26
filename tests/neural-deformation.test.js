@@ -5,3 +5,12 @@ function key(p){return {model:'hyperswap_1c_256',referenceId:'swap',textureW:500
 test('el intercambio conserva la mímica de mejillas y nariz en cada detección',()=>{const p=face(),k=key(p),s=new Q.IdentityShape();s.allowContour=false;let base;for(let i=0;i<30;i++){p.stamp=i;base=s.apply(p,k,.7,i*33,[]);}const moved=p.map(q=>({...q}));moved[50].x+=7;moved[1].x+=4;moved.stamp=31;const out=s.apply(moved,k,.7,1023,[]);assert.ok(Math.abs(out[50].x-base[50].x-7)<.03);assert.ok(Math.abs(out[1].x-base[1].x-4)<.03);out.forEach((q,i)=>assert.equal(q.z,moved[i].z));});
 test('una detección neuronal desplazada no arrastra los ojos ni genera grandes cambios de silueta',()=>{const p=face(),k=key(p);for(const q of k.generatedPoints){q.x+=100;q.y-=100;}const s=new Q.IdentityShape();s.allowContour=false;let out;for(let i=0;i<30;i++){p.stamp=i;out=s.apply(p,k,1,i*33,[]);}const scale=A.basis(p).scale;for(const id of A.EYES.flat())assert.ok(Math.hypot(out[id].x-p[id].x,out[id].y-p[id].y)<=scale*.05);for(const id of Q.silhouetteIds(p))assert.ok(Math.hypot(out[id].x-p[id].x,out[id].y-p[id].y)<1e-7);assert.equal(M.localOpening(out),0);});
 test('el control cero mantiene la cámara y un reinicio no reutiliza la deformación anterior',()=>{const p=face(),k=key(p),s=new Q.IdentityShape();for(let i=0;i<20;i++)s.apply(p,k,1,i*33,[]);assert.deepEqual(s.apply(p,k,0,700,[]),p.slice(0,468));s.reset();assert.equal(s.swapOffsets,null);assert.equal(s.swapDeltas,null);});
+test('un error de abertura neuronal no fuerza los labios ni los párpados de la cámara',()=>{
+ const p=face(),k=key(p),s=new Q.IdentityShape();s.allowContour=true;
+ for(const i of A.LIPS)k.generatedPoints[i].y+=i%2?18:-18;
+ for(const ids of A.EYES)for(const i of ids)k.generatedPoints[i].y+=i%2?14:-14;
+ for(let i=0;i<30;i++){p.stamp=i;s.apply(p,k,1,i*33,[]);}
+ const delta=s.swapDeltas.get(k);
+ for(const ids of [...A.EYES,A.LIPS])assert.ok(Math.max(...ids.map(i=>delta[i].y))-Math.min(...ids.map(i=>delta[i].y))<1e-10);
+ assert.equal(M.localOpening(s.apply(p,k,1,1000,[])),0);
+});

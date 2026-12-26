@@ -16,8 +16,11 @@ import numpy as np
 import onnx
 from onnx import numpy_helper
 import onnxruntime as ort
-from runtime_config import provider_plan
+from runtime_config import provider_plan, preferences, nvidia_devices, require_acceleration
+from cuda_libraries import prepare_cuda_libraries
 from model_config import model_manifest, select_swapper
+from inference_runner import StaticRunner
+from face_restoration import FaceRestorer, installed as restoration_installed, restoration_allowed
 cv2.setNumThreads(1)
 
 OVAL = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109]
@@ -30,14 +33,17 @@ TEMPLATE = np.array([[38.2946,51.6963],[73.5318,51.5014],[56.0252,71.7366],[41.5
 FFHQ = np.array([[.37691676,.46864664],[.62285697,.46912813],[.50123859,.61331904],[.39308822,.72541100],[.61150205,.72490465]],np.float32)
 
 def decode_image(data):
-    if not isinstance(data, str) or len(data) > 5_400_000 or not data.startswith(('data:image/jpeg;base64,', 'data:image/png;base64,')):
-        raise ValueError('Se requiere una imagen JPEG o PNG de menos de 4 MB.')
-    try:
-        binary = base64.b64decode(data.split(',', 1)[1], validate=True)
-        image = cv2.imdecode(np.frombuffer(binary, dtype=np.uint8), cv2.IMREAD_COLOR)
-    except Exception as error:
-        raise ValueError('La imagen no se pudo decodificar.') from error
-    if image is None or max(image.shape[:2]) > 2048 or image.shape[0] * image.shape[1] > 4_000_000:
+    if isinstance(data,bytes):
+        if not 4<=len(data)<=4_000_000:raise ValueError('Imagen binaria no válida.')
+        binary=data
+    else:
+        if not isinstance(data,str) or len(data)>5_400_000 or not data.startswith(('data:image/jpeg;base64,','data:image/png;base64,')):
+            raise ValueError('Se requiere una imagen JPEG o PNG de menos de 4 MB.')
+        try:binary=base64.b64decode(data.split(',',1)[1],validate=True)
+        except Exception as error:raise ValueError('La imagen no se pudo decodificar.') from error
+    try:image=cv2.imdecode(np.frombuffer(binary,dtype=np.uint8),cv2.IMREAD_COLOR)
+    except Exception as error:raise ValueError('La imagen no se pudo decodificar.') from error
+    if image is None or max(image.shape[:2])>2048 or image.shape[0]*image.shape[1]>4_000_000:
         raise ValueError('La imagen debe tener como máximo 2048 píxeles por lado.')
     return image
 
@@ -192,9 +198,15 @@ class FaceEngine:
             self.projection = numpy_helper.to_array(candidates[-1]).astype(np.float32).copy()
             del model; gc.collect()
         available = ort.get_available_providers()
-        requested = os.getenv('ANOTHERFACE_PROVIDER','auto').lower()
-        self.device=int(os.getenv('ANOTHERFACE_GPU_DEVICE','0'))
+        config=preferences()
+        requested = os.getenv('ANOTHERFACE_PROVIDER',config.get('provider','auto')).lower()
+        self.device=int(os.getenv('ANOTHERFACE_GPU_DEVICE',str(config.get('device',0))))
+        self.gpu_required=os.getenv('ANOTHERFACE_REQUIRE_CUDA')=='1'
+        if self.gpu_required:requested='cuda'
         plan=provider_plan(available,requested,self.device)
+        require_acceleration(plan[0][0],self.gpu_required)
+        if self.gpu_required:plan=[p for p in plan if p[0]=='CUDAExecutionProvider']
+        self.gpu_info=next((g for g in nvidia_devices() if g['index']==self.device),None) if plan[0][0]=='CUDAExecutionProvider' else None
         self.threads=max(1,min(8,int(os.getenv('ANOTHERFACE_THREADS',str(min(4,max(1,(os.cpu_count() or 4)//2)))))))
         def session_options(dml=False,threads=None):
             options=ort.SessionOptions();options.intra_op_num_threads=threads or self.threads;options.inter_op_num_threads=1
@@ -202,12 +214,17 @@ class FaceEngine:
             options.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_ALL;options.log_severity_level=3
             options.add_session_config_entry('session.intra_op.allow_spinning','0')
             options.add_session_config_entry('session.inter_op.allow_spinning','0')
+            if os.getenv('ANOTHERFACE_PROFILE_DIR'):
+                options.enable_profiling=True
+                options.profile_file_prefix=str(Path(os.environ['ANOTHERFACE_PROFILE_DIR'])/'onnx')
             return options
         # ArcFace se ejecuta una vez por referencia. Reservar la GPU al intercambio evita competencia.
         self.recognizer=ort.InferenceSession(str(folder/'arcface_w600k_r50.onnx'),sess_options=session_options(threads=1),providers=['CPUExecutionProvider'])
         if self.model['type']=='avatar':
             from portrait_animator import PortraitAnimator
             self.avatar=PortraitAnimator(folder,plan,session_options);self.provider=self.avatar.provider;self.acceleration_warning=self.avatar.warning;self.warmup_ms=self.avatar.warmup_ms
+            require_acceleration(self.provider,self.gpu_required)
+            if self.provider!='CUDAExecutionProvider':self.gpu_info=None
             self.swapper=self.avatar.generator;self.inputs=self.swapper.get_inputs();self.sources={}
             print('Another Face · Avatar LivePortrait · 512 px de salida · motor '+self.provider+' · '+str(self.threads)+' hilos CPU',flush=True)
             return
@@ -215,13 +232,16 @@ class FaceEngine:
         self.swapper=None
         if requested not in ['auto','cpu'] and plan[0][0]=='CPUExecutionProvider':warnings.append('El proveedor solicitado no está instalado; se utiliza CPU.')
         for provider,options in plan:
+            candidate=None
             try:
-                if provider=='CUDAExecutionProvider' and os.name=='nt' and hasattr(ort,'preload_dlls'):ort.preload_dlls()
+                if provider=='CUDAExecutionProvider':prepare_cuda_libraries(ort)
                 providers=[(provider,options),'CPUExecutionProvider'] if provider!='CPUExecutionProvider' else [provider]
                 candidate=ort.InferenceSession(str(folder/self.model['file']),sess_options=session_options(provider=='DmlExecutionProvider'),providers=providers)
                 if provider!='CPUExecutionProvider' and provider not in candidate.get_providers():
                     warnings.append(provider.replace('ExecutionProvider','')+' no pudo inicializarse.')
                     del candidate;gc.collect();continue
+                # Impedir que un fallo de ejecución cambie a CPU silenciosamente.
+                if hasattr(candidate,'disable_fallback'):candidate.disable_fallback()
                 warmup_started=time.perf_counter()
                 warmup={}
                 for item in candidate.get_inputs():
@@ -233,19 +253,32 @@ class FaceEngine:
                 self.warmup_ms=round((time.perf_counter()-warmup_started)*1000)
                 del predictions,warmup
                 self.swapper=candidate;break
-            except Exception:
+            except Exception as error:
+                candidate=None;gc.collect()
                 if provider=='CPUExecutionProvider':raise
-                warnings.append(provider.replace('ExecutionProvider','')+' no pudo inicializarse.')
+                if self.gpu_required:raise RuntimeError('CUDA falló al preparar o ejecutar el modelo: '+str(error).splitlines()[0][:800]+'. Ejecuta reparar-cuda-ia.bat y diagnosticar-ia.bat.') from error
+                warnings.append(provider.replace('ExecutionProvider','')+' falló en el calentamiento ('+type(error).__name__+'). Revisa diagnosticar-ia.bat.')
         if self.swapper is None:raise RuntimeError('No se pudo iniciar ningún proveedor de inferencia.')
         self.acceleration_warning=' '.join(warnings) or None
         self.provider = self.swapper.get_providers()[0]
+        require_acceleration(self.provider,self.gpu_required)
+        if self.provider!='CUDAExecutionProvider':self.gpu_info=None
         self.inputs=self.swapper.get_inputs()
+        self.runner=StaticRunner(self.swapper,self.device)
+        self.restorer=None;self.restoration_warning=None
+        restorer_path=restoration_installed(folder)
+        if restorer_path and self.provider=='CUDAExecutionProvider':
+            try:
+                self.restorer=FaceRestorer(restorer_path,lambda path:ort.InferenceSession(str(path),sess_options=session_options(),providers=providers),self.device)
+            except Exception as error:self.restoration_warning='GFPGAN no está disponible ('+type(error).__name__+'). El intercambio continúa.'
         self.sources = {}
         print('Another Face · '+self.model_name+' · '+str(self.native_size)+' px nativos · motor '+self.provider+' · '+str(self.threads)+' hilos CPU'+(' · GPU '+str(self.device) if self.provider!='CPUExecutionProvider' else ''),flush=True)
+        if self.gpu_info:print(self.gpu_info['name']+' · '+str(self.gpu_info['memory_mb'])+' MB · controlador '+self.gpu_info['driver'],flush=True)
+        if self.acceleration_warning:print('Aviso: '+self.acceleration_warning,flush=True)
 
     def close(self):
         """Liberar sesiones antes de cargar otro generador pesado."""
-        self.sources.clear();self.inputs=[];self.swapper=None;self.recognizer=None
+        self.sources.clear();self.inputs=[];self.runner=None;self.restorer=None;self.swapper=None;self.recognizer=None
         avatar=getattr(self,'avatar',None)
         if avatar is not None:
             avatar.sessions.clear();avatar.generator=None;avatar.benchmark_feed=None
@@ -319,7 +352,7 @@ class FaceEngine:
             hyper=getattr(self,'model',{}).get('type')=='hyperswap'
             tensor=cv2.dnn.blobFromImage(crop,1/(127.5 if hyper else 255),(native_size,native_size),(127.5,127.5,127.5) if hyper else (0,0,0),swapRB=True)
             feed={item.name:(tensor if len(item.shape)==4 else latent).astype(np.float16 if item.type=='tensor(float16)' else np.float32,copy=False) for item in self.inputs}
-            predictions=self.swapper.run(None,feed)
+            predictions=self.runner.run(feed) if getattr(self,'runner',None) else self.swapper.run(None,feed)
             if hyper and len(predictions)>1:learned_masks.append(predictions[1][0,0].astype(np.float32))
             prediction=predictions[0]
             pixels=prediction[0].transpose(1,2,0)[:,:,::-1]
@@ -329,9 +362,31 @@ class FaceEngine:
         if avatar:generated,active_view=self.avatar.render(source['avatar'],target,settings.get('driver_id',0),emphasis,transform(points,matrix));passes=1
         else:generated,passes=pixel_boost(target,infer,quality,native_size)
         inference_ms=(time.perf_counter()-inference_started)*1000
-        aligned_points=transform(points,matrix)
-        patch,mask=composite_patch(generated,target,aligned_points,settings,preserve_features=False,model_mask=rebuild_mask(learned_masks,native_size))
+        restoration_ms=0;restored=False
+        restorer=getattr(self,'restorer',None)
+        if restorer and not avatar and restoration_allowed(settings.get('restoration','auto'),settings.get('snapshot',False),(time.perf_counter()-request_started)*1000,restorer.ms,settings.get('target_fps',60)):
+            aligned_points=transform(points,matrix)
+            # Cuatro fases se restauran en su tamaño real de salida; el resto a 512.
+            enhance_size=max(size,512)
+            high=cv2.resize(generated,(enhance_size,enhance_size),interpolation=cv2.INTER_LANCZOS4)
+            try:
+                generated,restoration_ms=restorer.restore(high,aligned_points*(enhance_size/size),alignment,five_points,FFHQ)
+                size=enhance_size;matrix=matrix*(enhance_size/target.shape[0]);target=cv2.resize(target,(size,size),interpolation=cv2.INTER_LINEAR);restored=True
+            except Exception as error:
+                self.restoration_warning='GFPGAN falló ('+type(error).__name__+'). Se conserva la salida original.'
+                self.restorer=None
         compact=settings.get('transport')=='patch'
+        composite_started=time.perf_counter()
+        if compact and not float(settings.get('color',.45)):
+            # La página ya recorta con la malla generada y corrige el tono.
+            # Evitar construir y descartar una máscara por fotograma en CPU.
+            patch=cv2.resize(generated,(size,size),interpolation=cv2.INTER_LANCZOS4).astype(np.float32)
+            detail=float(settings.get('detail',.15))
+            if detail:patch+=np.clip(patch-cv2.GaussianBlur(patch,(0,0),.8),-8,8)*detail*.6
+            patch=np.uint8(np.clip(patch,0,255));mask=np.ones((size,size),np.float32)
+        else:
+            aligned_points=transform(points,matrix)
+            patch,mask=composite_patch(generated,target,aligned_points,settings,preserve_features=False,model_mask=rebuild_mask(learned_masks,native_size))
         # La malla verificada del rostro generado define la máscara en destino.
         # Recortar aquí con la malla del conductor cortaba ojos y duplicaba rasgos.
         if compact or avatar:mask=np.ones((size,size),np.float32)
@@ -345,6 +400,8 @@ class FaceEngine:
             premultiplied=cv2.warpAffine(patch.astype(np.float32)*mask[:,:,None],inverse,(w,h),flags=cv2.INTER_LINEAR)
             warped=np.clip(premultiplied/np.maximum(alpha,1e-6),0,255)
             result=np.uint8(np.clip(image*(1-alpha)+warped*alpha,0,255))
+        composite_ms=(time.perf_counter()-composite_started)*1000
+        encode_started=time.perf_counter()
         ok,jpeg=cv2.imencode('.jpg',result,[cv2.IMWRITE_JPEG_QUALITY,95])
         if not ok: raise RuntimeError('No se pudo codificar el resultado.')
         layer_data=None
@@ -352,9 +409,9 @@ class FaceEngine:
             layer=np.dstack((np.uint8(warped),np.uint8(np.clip(alpha[:,:,0]*255,0,255))))
             ok,png=cv2.imencode('.png',layer,[cv2.IMWRITE_PNG_COMPRESSION,3])
             if not ok:raise RuntimeError('No se pudo codificar la máscara del rostro.')
-            layer_data='data:image/png;base64,'+base64.b64encode(png).decode('ascii')
+            layer_data=png.tobytes() if settings.get('binary_output') else 'data:image/png;base64,'+base64.b64encode(png).decode('ascii')
         core=mask>.95
         gray=cv2.cvtColor(target,cv2.COLOR_BGR2GRAY)
         light_luma=float(np.median(gray[core])/255) if core.any() else .4
         elapsed=(time.perf_counter()-request_started)*1000
-        return {'image':'data:image/jpeg;base64,'+base64.b64encode(jpeg).decode('ascii'),'layer':layer_data,'transport':'patch' if compact else 'legacy','matte_kind':'mesh' if compact or avatar else 'alpha','active_view':active_view,'affine':matrix.flatten().tolist() if compact else None,'texture_size':size if compact else None,'reference_views':source.get('views',1) if isinstance(source,dict) else 1,'identity_strength':emphasis,'light_luma':round(light_luma,4),'gesture_retargeting':bool(getattr(getattr(self,'avatar',None),'retargeters',None)),'render_protocol':5,'model':getattr(self,'model_name','inswapper_128_fp16'),'native_size':native_size,'output_size':int(generated.shape[0]),'quality':quality,'passes':passes,'ms':round(elapsed),'provider':self.provider,'timing':{'inference_ms':round(inference_ms,1),'other_ms':round(elapsed-inference_ms,1)}}
+        return {'image':jpeg.tobytes() if settings.get('binary_output') else 'data:image/jpeg;base64,'+base64.b64encode(jpeg).decode('ascii'),'layer':layer_data,'transport':'patch' if compact else 'legacy','matte_kind':'mesh' if compact or avatar else 'alpha','active_view':active_view,'affine':matrix.flatten().tolist() if compact else None,'texture_size':size if compact else None,'reference_views':source.get('views',1) if isinstance(source,dict) else 1,'identity_strength':emphasis,'light_luma':round(light_luma,4),'restored':restored,'restoration_ms':round(restoration_ms,1),'cuda_io_binding':bool(getattr(getattr(self,'runner',None),'enabled',False)),'gesture_retargeting':bool(getattr(getattr(self,'avatar',None),'retargeters',None)),'render_protocol':5,'model':getattr(self,'model_name','inswapper_128_fp16'),'native_size':native_size,'output_size':int(generated.shape[0]),'quality':quality,'passes':passes,'ms':round(elapsed),'provider':self.provider,'timing':{'preprocess_ms':round((inference_started-request_started)*1000,1),'inference_ms':round(inference_ms,1),'composite_ms':round(composite_ms,1),'encode_ms':round((time.perf_counter()-encode_started)*1000,1),'other_ms':round(elapsed-inference_ms,1)}}

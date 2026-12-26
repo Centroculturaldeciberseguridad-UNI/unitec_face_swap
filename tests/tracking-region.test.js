@@ -8,3 +8,7 @@ test('un punto que sigue la lengua no amplía la ROI y la búsqueda global ignor
 test('una cara junto al borde conserva un recorte válido y respeta el tamaño solicitado',()=>{for(const side of [-.4,.4]){const p=face().map(v=>({...v,x:v.x+side,y:v.y-.25})),r=R.plan(p,1280,720,320);assert.ok(r.x>=0&&r.y>=0);assert.ok(r.x+r.width<=1280&&r.y+r.height<=720);assert.ok(Math.max(r.outputW,r.outputH)<=320);}});
 test('el marco permanece fijo al moverse dentro del recorte y se invalida al alcanzar su margen',()=>{const p=face(),r=R.plan(p,1280,720),moved=p.map(v=>({...v,x:v.x+.008}));assert.equal(R.sequence(moved,1280,720,512,r),r);const edge=p.map(v=>({...v,x:v.x+.16})),next=R.sequence(edge,1280,720,512,r);assert.equal(R.same(next,r),false);assert.equal(R.sequence(null,1280,720,512,r).cropped,false);assert.equal(R.same(R.sequence(p,1280,720,320,r),r),false);});
 test('una malla dañada se rechaza para volver a detectar sin dibujar sus coordenadas',()=>{const p=face();p[33]={x:.4,y:.4,z:0};p[263]={x:.6,y:.4,z:0};assert.equal(R.usable(p,1280,720),true);p[1].x=NaN;assert.equal(R.usable(p,1280,720),false);assert.equal(R.usable(null,1280,720),false);});
+test('alternar vídeo HD y canvas equivalente no reinicia el seguimiento temporal',()=>{
+ const sensor=R.plan(null,1280,720,512,true),capture=R.plan(null,960,540,512,true);assert.equal(R.sameViewport(sensor,capture),true);assert.equal(R.same(sensor,capture),false);
+ assert.equal(R.sameViewport(sensor,R.plan(null,640,480,512,true)),false);assert.equal(R.sameViewport(sensor,R.plan(face(),1280,720,512)),false);
+});

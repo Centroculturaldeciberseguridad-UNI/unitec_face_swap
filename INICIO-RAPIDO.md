@@ -1,6 +1,10 @@
 # Another Face · Inicio en Windows
 
-**Entrega 1.16.0:** mejora seguimiento, proporciones y color entre perfiles. Priorizar respuesta al girar reduce la carga durante el movimiento. Si ya tienes HyperSwap, reutiliza modelos y DirectML. Sigue [MEJORAS-RETRATO.md](MEJORAS-RETRATO.md) para actualizar y conocer los límites de latencia.
+**Si CUDA ya funciona:** conserva el entorno y los modelos, ejecuta `npm.cmd ci`, `reparar-video-ia.bat` y `iniciar-rtx-ia.bat --local`. En 1.19 puedes seleccionar CPU para el seguimiento sin cambiar el intercambio CUDA.
+
+**Error de DLL cuDNN en Windows:** con el motor detenido ejecuta `reparar-cuda-ia.bat` después de actualizar los archivos. Conserva `.env.ai`, `.venv-ai` y los modelos. Detalles en [MEJORAS-RETRATO.md](MEJORAS-RETRATO.md).
+
+**Entrega 1.19.1:** en una laptop NVIDIA utiliza `preparar-rtx-ia.bat` una vez y después `iniciar-rtx-ia.bat`. El diagnóstico comprueba operaciones CUDA en el modelo instalado. Consulta [MEJORAS-RETRATO.md](MEJORAS-RETRATO.md) para actualizar, medir y probar localmente.
 
 **Para servir la página desde Render y utilizar la IA de tu PC**, sigue [MIGRAR-RENDER.md](MIGRAR-RENDER.md). Los pasos de esta página ejecutan web e IA juntas en la misma computadora.
 

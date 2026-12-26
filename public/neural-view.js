@@ -25,14 +25,15 @@
         #endif
         uniform sampler2D photoA;uniform sampler2D photoB;uniform sampler2D camera;uniform sampler2D background;uniform sampler2D oldFace;uniform float backgroundReady;
         uniform float transition;uniform float oralBlend;uniform float intensity;uniform float onlyLive;uniform float cameraMirror;
-        uniform float feather;uniform float matteA;uniform float matteB;
-        uniform vec3 complexion;uniform vec3 complexionA;uniform vec4 eyeA;uniform vec4 eyeB;uniform vec2 eyeAssist;uniform sampler2D driver;uniform vec3 motion;uniform vec4 mouthRegion;uniform vec2 cameraSize;uniform vec2 faceAxis;
+        uniform float feather;uniform float alphaPass;uniform float matteA;uniform float matteB;
+        uniform vec3 complexion;uniform vec3 complexionA;uniform vec2 sourceLuma;uniform vec4 eyeA;uniform vec4 eyeB;uniform vec2 eyeAssist;uniform sampler2D driver;uniform vec3 motion;uniform vec4 mouthRegion;uniform vec2 cameraSize;uniform vec2 faceAxis;
         varying vec2 a;varying vec2 b;varying vec2 c;varying vec2 d;varying vec2 screenUV;varying float border;varying float own;varying float cover;
         vec2 cameraUV(vec2 p){return vec2(mix(p.x,1.-p.x,cameraMirror),p.y);}
         float regionDistance(vec4 e){vec2 p=(c-e.xy)*cameraSize;return length(vec2(dot(p,faceAxis),dot(p,vec2(-faceAxis.y,faceAxis.x)))/max(e.zw*cameraSize,vec2(.0001)));}
         float eyeMask(vec4 e){return 1.-smoothstep(.65,1.15,regionDistance(e));}
-        vec3 colorize(vec3 color,vec3 change,float skinWeight){
-          float Y=dot(color,vec3(.299,.587,.114))+change.x;
+        vec3 colorize(vec3 color,vec3 change,float skinWeight,float sourceMean){
+          float gain=clamp((sourceMean+change.x)/max(sourceMean,.04),.55,1.6);
+          float Y=dot(color,vec3(.299,.587,.114))*mix(1.,gain,skinWeight);
           float U=dot(color,vec3(-.168736,-.331264,.5))+change.y*skinWeight;
           float V=dot(color,vec3(.5,-.418688,-.081312))+change.z*skinWeight;
           return vec3(Y+1.402*V,Y-.344136*U-.714136*V,Y+1.772*U);
@@ -47,20 +48,24 @@
           // Las capas PNG ya tienen un único borde interior; JPEG anterior usa el contorno.
           left*=mix(edgeAlpha,1.,matteA);right*=mix(edgeAlpha,1.,matteB);
           vec4 layer=mix(left,right,transition);
+          float alpha=layer.a*intensity;
+          // El borde semitransparente no puede escribir profundidad y tapar
+          // otra parte de la cara: provocaba cortes triangulares en el perfil.
+          if(alpha<.002||(alphaPass<1.5&&alpha<.995)||(alphaPass>1.5&&alpha>=.995))discard;
           float skinWeight=(1.-.8*max(eyeMask(eyeA),eyeMask(eyeB)))*(1.-smoothstep(.015,.12,cover));
           // Igualar ambas texturas antes de fundirlas. Usar solo la corrección
           // de la vista nueva provocaba un destello al cambiar de perfil.
-          vec3 colorA=colorize(left.rgb/max(left.a,.001),complexionA,skinWeight);
-          vec3 colorB=colorize(right.rgb/max(right.a,.001),complexion,skinWeight);
+          vec3 colorA=colorize(left.rgb/max(left.a,.001),complexionA,skinWeight,sourceLuma.x);
+          vec3 colorB=colorize(right.rgb/max(right.a,.001),complexion,skinWeight,sourceLuma.y);
           vec3 generated=(colorA*left.a*(1.-transition)+colorB*right.a*transition)/max(layer.a,.001);
           generated=clamp(mix(generated,colorA,max(eyeMask(eyeA)*eyeAssist.x,eyeMask(eyeB)*eyeAssist.y)),0.,1.);
           float mouthMask=1.-smoothstep(.55,1.15,regionDistance(mouthRegion));
           float compensation=max(mouthMask*motion.z,max(eyeMask(eyeA)*motion.x,eyeMask(eyeB)*motion.y));
-          // Diferencia temporal alineada: el detalle que cambia se suma a la
-          // apariencia neuronal, sin sustituir una región por la boca cruda.
+          // Solo una variación de luz acotada. Sumar RGB de dos instantes
+          // distintos duplicaba labios y dientes y contaminaba el color.
           vec3 earlier=texture2D(driver,d).rgb;
-          generated=clamp(generated+clamp(original-earlier,vec3(-.65),vec3(.65))*compensation,0.,1.);
-          float alpha=layer.a*intensity;
+          float lightChange=clamp(dot(original-earlier,vec3(.299,.587,.114)),-.08,.08);
+          generated=clamp(generated+vec3(lightChange)*compensation,0.,1.);
           float cameraAmount=max(own,oralBlend*smoothstep(.015,.11,cover));
           vec3 color=mix(generated,original,cameraAmount);
           gl_FragColor=vec4(color*alpha,alpha);
@@ -69,7 +74,7 @@
       gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer=gl.createBuffer());
       this.data=new Float32Array((this.surface?.vertexCount||475)*14);gl.bufferData(gl.ARRAY_BUFFER,this.data.byteLength,gl.DYNAMIC_DRAW);
       [['pos',3,0],['sourceA',2,12],['sourceB',2,20],['live',2,28],['edge',1,36],['native',1,40],['erase',1,44],['driverUV',2,48]].forEach(([name,size,offset])=>{const loc=gl.getAttribLocation(program,name);gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,size,gl.FLOAT,false,56,offset);});
-      this.uniforms=Object.fromEntries(['transition','oralBlend','intensity','onlyLive','cameraMirror','feather','matteA','matteB','eyeA','eyeB','eyeAssist','complexion','complexionA','backgroundReady','motion','mouthRegion','cameraSize','faceAxis'].map(n=>[n,gl.getUniformLocation(program,n)]));
+      this.uniforms=Object.fromEntries(['transition','oralBlend','intensity','onlyLive','cameraMirror','feather','alphaPass','matteA','matteB','eyeA','eyeB','eyeAssist','complexion','complexionA','sourceLuma','backgroundReady','motion','mouthRegion','cameraSize','faceAxis'].map(n=>[n,gl.getUniformLocation(program,n)]));
       ['photoA','photoB','camera','background','oldFace','driver'].forEach((n,i)=>gl.uniform1i(gl.getUniformLocation(program,n),i));
       this.textureSizes=[];this.textures=Array.from({length:6},(_,i)=>{gl.activeTexture(gl.TEXTURE0+i);const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);for(const p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.LINEAR);for(const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE);return t;});
       for(const unit of [2,3,4,5]){gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,this.textures[unit]);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));}
@@ -99,8 +104,8 @@
       x.globalCompositeOperation='destination-out';path(destination,Q.silhouetteIds(destination));x.lineWidth=Math.max(1.5,root.FaceAppearance.basis(cameraPoints).scale*.025);x.fill();x.stroke();this.upload(4,c);return true;
     }
     hide(){this.canvas.hidden=true;this.latestPoints=null;}
-    reset(){this.key=null;this.previous=null;this.changed=0;this.shape.reset();this.gaze=[{x:0,y:0},{x:0,y:0}];this.eyeBlend=[0,0];this.drawTime=null;this.oralBlend=0;this.boundaryStamp=null;this.boundaryKey=null;this.midEdges=null;this.midLocal=null;this.eyeReference=null;this.toneStats=new WeakMap();this.sceneTone=root.PortraitBlend?new root.PortraitBlend.SceneTone():null;this.toneSampleAt=-Infinity;this.liveTone=null;this.hide();}
-    upload(unit,image){const gl=this.gl,w=image.videoWidth||image.naturalWidth||image.width,h=image.videoHeight||image.naturalHeight||image.height;gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,this.textures[unit]);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);if(this.textureSizes[unit]?.[0]===w&&this.textureSizes[unit]?.[1]===h)gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,image);else{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);this.textureSizes[unit]=[w,h];}}
+    reset(){this.key=null;this.previous=null;this.changed=0;this.shape.reset();this.gaze=[{x:0,y:0},{x:0,y:0}];this.eyeBlend=[0,0];this.drawTime=null;this.videoTimes=[];this.oralBlend=0;this.boundaryStamp=null;this.boundaryKey=null;this.midEdges=null;this.midLocal=null;this.eyeReference=null;this.toneStats=new WeakMap();this.sceneTone=root.PortraitBlend?new root.PortraitBlend.SceneTone():null;this.toneSampleAt=-Infinity;this.liveTone=null;this.hide();}
+    upload(unit,image){if(image.videoWidth){if(this.videoTimes[unit]===image.currentTime)return;this.videoTimes[unit]=image.currentTime;}const gl=this.gl,w=image.videoWidth||image.naturalWidth||image.width,h=image.videoHeight||image.naturalHeight||image.height;gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,this.textures[unit]);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);if(this.textureSizes[unit]?.[0]===w&&this.textureSizes[unit]?.[1]===h)gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,image);else{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);this.textureSizes[unit]=[w,h];}}
     draw(ctx,frame,points,key,settings,now){
       if(!key?.uv||!points||this.lost||key.registrationRequired&&!key.registered){this.hide();return false;}
       const gl=this.gl,cameraPoints=points.camera||points,basis=root.FaceAppearance.basis(points),nose=points[1];
@@ -124,9 +129,10 @@
           if(frame.video&&frame.mirror){x.translate(c.width,0);x.scale(-1,1);}x.drawImage(frame.video||frame,0,0,c.width,c.height);
           this.liveTone=root.ReferenceTone.sample(c,cameraPoints.map(p=>({x:p.x*c.width/frame.width,y:p.y*c.height/frame.height})));
         }
+        gl.uniform2f(this.uniforms.sourceLuma,leftSource?.mean?.[0]||.5,source?.mean?.[0]||.5);
         const cameraTone=settings.cameraTone||this.liveTone;
         const target=settings.cameraTone|| (cameraTone?{mean:this.sceneTone.update(cameraTone.mean,yaw,this.toneSampleAt)}:null),mode=settings.colorMode||'natural',mix=settings.colorMix??.65,t=root.PortraitBlend.tone(source,target,mode,mix,key.referenceTone),a=root.PortraitBlend.tone(leftSource,target,mode,mix,this.previous.referenceTone||key.referenceTone);gl.uniform3f(this.uniforms.complexion,...t);gl.uniform3f(this.uniforms.complexionA,...a);
-      }else{gl.uniform3f(this.uniforms.complexion,0,0,0);gl.uniform3f(this.uniforms.complexionA,0,0,0);}
+      }else{gl.uniform2f(this.uniforms.sourceLuma,.5,.5);gl.uniform3f(this.uniforms.complexion,0,0,0);gl.uniform3f(this.uniforms.complexionA,0,0,0);}
       const elapsed=this.drawTime===null?33:Math.max(1,Math.min(now-this.drawTime,100));this.drawTime=now;
       const liveExpression=Q.expression(points),nativeExpression=key.generatedPoints?Q.expression(key.generatedPoints):liveExpression;
       for(let k=0;k<2;k++){const desired=eyeReference?Q.smooth(.05,.14,liveExpression[k]-nativeExpression[k]):0;this.eyeBlend[k]+=(desired-this.eyeBlend[k])*(1-Math.exp(-elapsed/65));}
@@ -149,7 +155,8 @@
       // región facial realmente necesita píxeles de cámara.
       const motionActive=settings.motion!==false&&!key.referencePhoto&&key.model!=='live_portrait_512'&&key.input&&driverUV,poseTrust=1-Q.smooth(.18,.48,Math.abs(yaw-(key.yaw??yaw))),mouthTop=points[0],mouthBottom=points[17],mouthWidth=Math.hypot(points[61].x-points[291].x,points[61].y-points[291].y);
       gl.uniform2f(this.uniforms.cameraSize,frame.width,frame.height);gl.uniform2f(this.uniforms.faceAxis,basis.x.x,basis.x.y);
-      gl.uniform3f(this.uniforms.motion,motionActive ? .8*poseTrust : 0,motionActive ? .8*poseTrust : 0,motionActive&&settings.liveMouth!==true ? .85*poseTrust : 0);
+      const textureAge=Math.max(0,now-(key.capturedAt??key.received)),assist=Q.smooth(45,200,textureAge)*(1-Q.smooth(900,1600,textureAge))*poseTrust;
+      gl.uniform3f(this.uniforms.motion,motionActive ? .35*assist : 0,motionActive ? .35*assist : 0,motionActive&&settings.liveMouth!==true ? .25*assist : 0);
       gl.uniform4f(this.uniforms.mouthRegion,(points[61].x+points[291].x)/2/frame.width,(mouthTop.y+mouthBottom.y)/2/frame.height,mouthWidth*.82/frame.width,Math.max(Math.hypot(mouthBottom.x-mouthTop.x,mouthBottom.y-mouthTop.y)*.8,mouthWidth*.27)/frame.height);
       if(motionActive||this.oralBlend>.002||amounts.some(v=>v>.002))this.upload(2,frame.video||frame);
       const samplingPoints=root.MouthMotion?root.MouthMotion.sanitize(cameraPoints):cameraPoints,oralMap=this.oralBlend>.002?root.MouthMotion?.interiorMapper(destination,samplingPoints):null;
@@ -176,24 +183,30 @@
         const surfaceBasis=root.FacePose?.basis(destination,frame.width),mids=this.midLocal&&surfaceBasis?root.FacePose.project(this.midLocal,surfaceBasis):root.FaceSurface.evaluate(destination,this.triangles,this.surface.edges,frame.width,this.protectedSurface);if(surfaceBasis&&!this.midLocal)this.midLocal=root.FaceSurface.local(mids,frame.width,surfaceBasis);
         // Interpolar atributos y curvar únicamente la posición. Boca, ojos y
         // contorno conservan sus mediciones; la superficie no inventa puntos.
-        const hull=Q.silhouetteIds(destination),scale=pose3D?.scale||basis.scale;
         for(let j=0;j<this.surface.edges.length;j++){
           const e=this.surface.edges[j],offset=e.id*14;
           for(let k=0;k<14;k++)data[offset+k]=(data[e.a*14+k]+data[e.b*14+k])*.5;
           const p=mids[j];data[offset]=p.x/frame.width*2-1;data[offset+1]=1-p.y/frame.height*2;data[offset+2]=clamp(p.z*2,-.95,.95);
-          if(edges&&this.midEdges){data[offset+9]=this.midEdges[j];}else if(edges){let nearest=Infinity;for(let k=0;k<hull.length;k++){const a=destination[hull[k]],b=destination[hull[(k+1)%hull.length]],dx=b.x-a.x,dy=b.y-a.y,t=clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/Math.max(dx*dx+dy*dy,1e-8),0,1);nearest=Math.min(nearest,Math.hypot(p.x-a.x-t*dx,p.y-a.y-t*dy));}data[offset+9]=e.count===1?0:nearest/Math.max(scale,1);}
+          if(edges&&e.count===1)data[offset+9]=0;
         }
       }
-      if(dense&&edges&&!this.midEdges)this.midEdges=this.surface.edges.map(e=>data[e.id*14+9]);
       const meshCount=dense?this.denseMeshCount:this.meshCount;this.renderVertices=dense?this.surface.surfaceCount:468;
       gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);gl.bufferSubData(gl.ARRAY_BUFFER,0,data.subarray(0,(dense?this.surface.vertexCount:backgroundReady?475:471)*14));
       // Nunca estirar cuello, ropa o fondo para esconder el contorno anterior.
       // Solo un fondo preparado permite retirar la silueta original.
       if(backgroundReady){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,this.backgroundBuffer);gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.uniform1f(this.uniforms.onlyLive,2);gl.drawElements(gl.TRIANGLES,6,gl.UNSIGNED_SHORT,0);}
       gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,dense?this.denseIndices:this.indices);gl.uniform1f(this.uniforms.onlyLive,0);gl.drawElements(gl.TRIANGLES,meshCount,gl.UNSIGNED_SHORT,0);
-      let offset=meshCount;const eyeWidth=k=>{const [a,b]=k?[263,362]:[33,133];return Math.hypot(points[a].x-points[b].x,points[a].y-points[b].y);};
-      HOLES.forEach((ids,k)=>{if(k===2&&this.oralBlend>.01)gl.disable(gl.DEPTH_TEST);if(k===2||Math.abs(yaw)<.75||eyeWidth(k)>eyeWidth(1-k)*.4)gl.drawElements(gl.TRIANGLES,ids.length*3,gl.UNSIGNED_SHORT,offset*2);if(k===2)gl.enable(gl.DEPTH_TEST);offset+=ids.length*3;});
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,dense?this.denseIndices:this.indices);gl.uniform1f(this.uniforms.onlyLive,0);
+      const eyeWidth=k=>{const [a,b]=k?[263,362]:[33,133];return Math.hypot(points[a].x-points[b].x,points[a].y-points[b].y);};
+      const drawSurface=()=>{
+        // La cara lejana no puede sobresalir por delante de nariz y mejilla.
+        // El espejo invierte el orden de los triángulos; el giro no lo hace.
+        gl.frontFace(basis.x.x*basis.y.y-basis.x.y*basis.y.x>=0?gl.CCW:gl.CW);gl.enable(gl.CULL_FACE);
+        gl.drawElements(gl.TRIANGLES,meshCount,gl.UNSIGNED_SHORT,0);gl.disable(gl.CULL_FACE);let offset=meshCount;
+        HOLES.forEach((ids,k)=>{if(k===2&&this.oralBlend>.01)gl.disable(gl.DEPTH_TEST);if(k===2||Math.abs(yaw)<.75||eyeWidth(k)>eyeWidth(1-k)*.4)gl.drawElements(gl.TRIANGLES,ids.length*3,gl.UNSIGNED_SHORT,offset*2);if(k===2)gl.enable(gl.DEPTH_TEST);offset+=ids.length*3;});
+      };
+      gl.uniform1f(this.uniforms.alphaPass,1);drawSurface();
+      gl.depthMask(false);gl.uniform1f(this.uniforms.alphaPass,2);drawSurface();gl.depthMask(true);
       if(this.canvas.hidden)this.canvas.hidden=false;if(ctx)ctx.drawImage(this.canvas,0,0);this.latestPoints=destination;return visibility>.3;
     }
   }

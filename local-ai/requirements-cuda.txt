@@ -1,0 +1,7 @@
+# ONNX Runtime CUDA 12.8; cuDNN con soporte Blackwell. Solo paquetes oficiales.
+onnxruntime-gpu[cuda,cudnn]==1.26.0
+nvidia-cuda-runtime-cu12>=12.8,<13
+nvidia-cublas-cu12>=12.8,<13
+nvidia-cuda-nvrtc-cu12>=12.8,<13
+nvidia-nvjitlink-cu12>=12.8,<13
+nvidia-cudnn-cu12>=9.7,<10

@@ -12,7 +12,8 @@ let portraitEngine='neural',cameraDevice='',resolutionLimit=0;
 let neuralView=null,trackingStarted=0,lastTrackStarted=0,lastTrackVideoTime=-1,lastMetricUpdate=0,lastNeuralDraw=0,trackerMs=0,neuralMessage='',neuralSample=null,lastSubmittedSample=null;
 const cameraSceneTone=new PortraitBlend.SceneTone();
 const neuralMotion=new NeuralMotion(),neuralTracker=new NeuralTracker(),outputTracker=new NeuralTracker('image'),liveStabilizer=new FacePose.Stabilizer(),referenceViews=new ReferenceViews(),viewTimes=[],trackTimes=[];
-let outputTrackingBusy=false,faceLostAt=0,faceLossReset=false;
+const cameraTimes=[];let cameraFrameCallback=null;
+let outputTrackingBusy=false,faceLostAt=0,faceLossReset=false,renderMs=0,densePausedUntil=0;
 let neuralFrame=document.createElement('canvas'),neuralCapture=document.createElement('canvas');
 let neuralCaptureReady=false;
 const referenceFace = new ReferenceFace(text => { const label=$('#reference-status'); if(label.textContent!==text) label.textContent=text; });
@@ -36,7 +37,7 @@ const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
 let triangles = [], sendGeneration = 0;
 function setStatus(text) { $('#studio-status').textContent = text; }
 function clearPortraitBackground(){neuralView?.clearBackground();$('#portrait-background-status').textContent='Sin fondo preparado. Se conserva el contorno original para evitar recortes.';}
-function clearTracking() { cameraSceneTone.reset();referenceFace.lost();liveStabilizer.reset();neuralTracker.reset();neuralPortrait.reset(true);neuralMotion.reset();neuralView?.reset();neuralSample=null;lastSubmittedSample=null;neuralCaptureReady=false;lastTrackVideoTime=-1;viewTimes.length=0;trackTimes.length=0; points = null; rawPoints = null; lastFrame = 0; ctx.clearRect(0,0,overlay.width,overlay.height);updateNeuralStatus(); }
+function clearTracking() { cameraSceneTone.reset();referenceFace.lost();liveStabilizer.reset();neuralTracker.reset();neuralPortrait.reset(true);neuralMotion.reset();neuralView?.reset();neuralSample=null;lastSubmittedSample=null;neuralCaptureReady=false;lastTrackVideoTime=-1;viewTimes.length=0;trackTimes.length=0;cameraTimes.length=0; points = null; rawPoints = null; lastFrame = 0; ctx.clearRect(0,0,overlay.width,overlay.height);updateNeuralStatus(); }
 function syncPresentation(){
   $('.video-wrap').classList.toggle('is-live',!!stream);
   $('.video-wrap').classList.toggle('native-camera',!!stream&&(currentFilter==='ninguno'||portraitEngine==='neural'&&currentFilter==='retrato'));
@@ -68,7 +69,7 @@ async function getModel() {
   if (model) return model;
   if (modelPromise) return modelPromise;
   modelPromise = (async () => {
-    if (!window.FaceMesh||!window.TrackingRegion||!window.FaceSurface||!window.FaceProportions) throw new Error('Faltan módulos de Another Face 1.16. Copia la carpeta public completa y recarga con Ctrl + F5.');
+    if (!window.FaceMesh||!window.TrackingRegion||!window.FaceSurface||!window.FaceProportions) throw new Error('Faltan módulos de Another Face 1.19. Copia la carpeta public completa y recarga con Ctrl + F5.');
     const mesh = new FaceMesh({ locateFile: f => 'vendor/face-mesh/' + f });
     mesh.setOptions({ maxNumFaces: 1, refineLandmarks: true, minDetectionConfidence: .65, minTrackingConfidence: .7 });
     const handleResults = results => {
@@ -90,7 +91,7 @@ async function getModel() {
         if(!comparing&&!analyzingReference&&referenceFace.ready){
           if(neuralCaptureReady&&!neuralPortrait.photoOnly){
             [neuralFrame,neuralCapture]=[neuralCapture,neuralFrame];
-            neuralSample={frame:neuralFrame,points:safePoints,raw:rawPoints,reference:referenceViews.reference||referenceFace.choose(points),time:trackingStarted||now,generation};submitNeural();
+            neuralSample={frame:neuralFrame,points:safePoints,raw:rawPoints,reference:referenceViews.reference||referenceFace.choose(points),time:trackingStarted||now,received:now,generation};submitNeural();
           }else neuralSample=null;
         }
       }else drawFrame(results.image);
@@ -141,7 +142,7 @@ async function openCamera(mode) {
   try {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) throw new Error('Abre esta página con HTTPS para utilizar la cámara.');
     const next = await navigator.mediaDevices.getUserMedia({
-      video: { width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30,max:60}, facingMode:{ideal:mode},...(cameraDevice?{deviceId:{exact:cameraDevice}}:{}) }, audio:false
+      video: { width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:60,max:60}, facingMode:{ideal:mode},...(cameraDevice?{deviceId:{exact:cameraDevice}}:{}) }, audio:false
     });
     stream = next; facing = mode; video.srcObject = next;
     await video.play();
@@ -153,7 +154,7 @@ async function openCamera(mode) {
     refreshCameras();
     const current = generation;
     setStatus('Cargando filtros… Puedes tomar una foto sin filtro.');
-    tick(current);
+    observeCamera(current);tick(current);
     liveView(current);
     try {
       if(currentFilter!=='ninguno')await getModel(); modelFailed = false;
@@ -168,6 +169,7 @@ async function openCamera(mode) {
   }
 }
 function stopCamera() {
+  if(cameraFrameCallback!==null&&video.cancelVideoFrameCallback)video.cancelVideoFrameCallback(cameraFrameCallback);cameraFrameCallback=null;cameraTimes.length=0;
   resetComparison();
   backgroundRequest?.abort();
   headTransfer.clearBackground();skinTone?.reset();clearPortraitBackground();
@@ -177,6 +179,16 @@ function stopCamera() {
   $('#face-status-overlay').textContent='Cámara apagada'; setStatus('Cámara apagada.');
   $('#reference-status').textContent='Enciende la cámara para activar el retrato.';
 }
+function observeCamera(current){
+  if(!video.requestVideoFrameCallback||current!==generation||!stream)return;
+  cameraFrameCallback=video.requestVideoFrameCallback((now,metadata)=>{
+    if(current!==generation||!stream)return;
+    const count=metadata.presentedFrames;
+    if(Number.isFinite(count)&&(!cameraTimes.length||count>cameraTimes.at(-1).count))cameraTimes.push({time:now,count});
+    while(cameraTimes.length>90||cameraTimes.length>2&&now-cameraTimes[0].time>1500)cameraTimes.shift();
+    observeCamera(current);
+  });
+}
 $('#start-camera').addEventListener('click',()=>openCamera(facing));
 $('#switch-camera-btn').addEventListener('click',()=>{cameraDevice='';openCamera(facing==='user'?'environment':'user');});
 $('#stop-btn').addEventListener('click',stopCamera);
@@ -184,7 +196,7 @@ window.addEventListener('pagehide',stopCamera);
 document.addEventListener('visibilitychange',()=>{ if(document.hidden && stream) stopCamera(); });
 document.querySelectorAll('.filter-chip').forEach(button=>button.addEventListener('click',()=>{
   currentFilter=button.dataset.filter;
-  viewTimes.length=0;trackTimes.length=0;lastMetricUpdate=0;
+  viewTimes.length=0;trackTimes.length=0;cameraTimes.length=0;lastMetricUpdate=0;
   neuralPortrait.reset(true);
   neuralMotion.reset();neuralView?.reset();
   resetComparison(); cameraControls(!!stream);
@@ -214,7 +226,9 @@ async function tick(current) {
       try {
         let source=video;
         if(liveNeural){
-          neuralCaptureReady=!neuralPortrait.photoOnly&&neuralPortrait.enabled&&!neuralPortrait.busy&&performance.now()>=neuralPortrait.next&&!comparing&&!backgroundBusy;
+          // Mantener una única muestra reciente aunque la IA esté ocupada:
+          // al liberar un hueco puede usarla sin esperar otra detección.
+          neuralCaptureReady=!neuralPortrait.photoOnly&&neuralPortrait.enabled&&!comparing&&!backgroundBusy;
           if(neuralCaptureReady){
             if(neuralCapture.width!==overlay.width||neuralCapture.height!==overlay.height){neuralCapture.width=overlay.width;neuralCapture.height=overlay.height;}
             neuralCapture.getContext('2d').drawImage(video,0,0,neuralCapture.width,neuralCapture.height);source=neuralCapture;
@@ -225,6 +239,7 @@ async function tick(current) {
         inference=(async()=>{
           if(liveNeural){
             const result=await neuralTracker.track(source,{refine:true,inputSize:$('#reference-profile').value==='fluid'?320:512,timestamp:trackingStarted});
+            if(result?.cancelled)return;
             if(result){handleResultsCallback({image:source,multiFaceLandmarks:result.landmarks?[result.landmarks]:[],signals:result.signals});return;}
           }
           model.setOptions({refineLandmarks:true});await model.send({image:source});
@@ -245,10 +260,10 @@ function mirrorFrame(canvas,source){
   const W=overlay.width,H=overlay.height;if(canvas.width!==W||canvas.height!==H){canvas.width=W;canvas.height=H;}
   const c=canvas.getContext('2d');c.save();c.clearRect(0,0,W,H);if(facing==='user'){c.translate(W,0);c.scale(-1,1);}c.drawImage(source,0,0,W,H);c.restore();
 }
-function neuralSettings(){const moving=!capturePreparing&&$('#reference-auto-response').checked&&!neuralPortrait.allowPortrait&&neuralMotion.isMoving(performance.now());return {strength:referenceFace.opacity,identity_strength:Number($('#reference-identity').value)/100,mouth:referenceFace.mouth,eyes:referenceFace.eyes,forehead:referenceFace.forehead,chin:referenceFace.chin,softness:referenceFace.softness,color:0,detail:Math.max(0,Math.min(.35,(referenceFace.detail-.6)*.55)),quality:moving?'balanced':$('#reference-quality').value};}
+function neuralSettings(){const moving=!capturePreparing&&$('#reference-auto-response').checked&&!neuralPortrait.allowPortrait&&neuralMotion.isMoving(performance.now());return {target_fps:Number($('#reference-fps').value),restoration:$('#reference-restoration').value,snapshot:capturePreparing,strength:referenceFace.opacity,identity_strength:Number($('#reference-identity').value)/100,mouth:referenceFace.mouth,eyes:referenceFace.eyes,forehead:referenceFace.forehead,chin:referenceFace.chin,softness:referenceFace.softness,color:0,detail:Math.max(0,Math.min(.35,(referenceFace.detail-.6)*.55)),quality:moving||!capturePreparing&&$('#reference-auto-response').checked&&(neuralPortrait.detailCostMs||0)>1000/Number($('#reference-fps').value)?'balanced':$('#reference-quality').value};}
 function submitNeural(){
   const sample=neuralSample;
-  if(!stream||capturePreparing||comparing||analyzingReference||portraitEngine!=='neural'||currentFilter!=='retrato'||!sample||sample===lastSubmittedSample||sample.generation!==generation||performance.now()-sample.time>450)return;
+  if(!stream||capturePreparing||comparing||analyzingReference||portraitEngine!=='neural'||currentFilter!=='retrato'||!sample||sample===lastSubmittedSample||sample.generation!==generation||performance.now()-(sample.received??sample.time)>180)return;
   if(neuralPortrait.submit(sample.frame,sample.points,sample.reference,neuralSettings(),sample.raw,{mirror:facing==='user',capturedAt:sample.time}))lastSubmittedSample=sample;
 }
 function updateNeuralStatus(){
@@ -256,10 +271,14 @@ function updateNeuralStatus(){
   const tracked=trackTimes.length>1?(trackTimes.length-1)*1000/Math.max(trackTimes.at(-1)-trackTimes[0],1):0,activeNeural=portraitEngine==='neural'&&currentFilter==='retrato';
   $('#neural-status').textContent=neuralMessage||'Modo ligero · Procesamiento en este dispositivo';
   const age=neuralMotion.current?Math.max(0,performance.now()-neuralMotion.current.time):null;
-  $('#motion-latency').textContent=stream&&activeNeural&&age!==null?'Detección '+Math.round(trackerMs)+' ms · Malla '+Math.round(age)+' ms · Objetivo 50 ms':'La respuesta depende de cámara, seguimiento y composición; el objetivo es 50 ms.';
+  const timing=neuralTracker.timing,processor=neuralTracker.backend==='tasks-cpu'?'CPU':neuralTracker.backend==='tasks-gpu'?'GPU':'Alternativo';
+  $('#motion-latency').textContent=stream&&activeNeural&&age!==null?processor+' · Detección '+Math.round(trackerMs)+' ms · Captura '+Math.round(timing?.captureMs||0)+' ms'+(neuralPortrait.encodingMs===undefined?'':' · JPEG '+Math.round(neuralPortrait.encodingMs)+' ms')+' · Malla '+Math.round(age)+' ms · Composición '+Math.round(renderMs)+' ms':'La respuesta depende de cámara, seguimiento, composición y red.';
   const value=(id,n)=>{const e=$(id);if(e)e.textContent=n>0?n.toFixed(1):'—';};
+  const cameraRate=cameraTimes.length>1&&performance.now()-cameraTimes.at(-1).time<1500?(cameraTimes.at(-1).count-cameraTimes[0].count)*1000/Math.max(cameraTimes.at(-1).time-cameraTimes[0].time,1):0;
+  value('#fps-camera',stream?cameraRate:0);
   value('#fps-view',stream?fps:0);value('#fps-ai',stream&&activeNeural?neuralPortrait.fps:0);value('#fps-tracking',stream?tracked:0);
   if($('#engine-label'))$('#engine-label').textContent=currentFilter==='ninguno'?'Original':activeNeural&&neuralPortrait.photoOnly?'Avatar · Fotos 3D':activeNeural?({CUDAExecutionProvider:'GPU · CUDA',DmlExecutionProvider:'GPU · DirectML',CPUExecutionProvider:'CPU · ONNX'}[neuralPortrait.last?.provider||neuralPortrait.engineInfo?.provider]||'Motor neuronal'):'Modo ligero';
+  const engineLabel=$('#engine-label');if(engineLabel){const name=neuralPortrait.engineInfo?.gpu_info?.name;engineLabel.title=name||neuralPortrait.engineInfo?.acceleration_warning||'';if(activeNeural&&!neuralPortrait.photoOnly&&name&&(neuralPortrait.last?.provider||neuralPortrait.engineInfo?.provider)==='CUDAExecutionProvider')engineLabel.textContent='CUDA · '+name.replace(/NVIDIA |GeForce | Laptop GPU| GPU/g,'');}
 }
 function recordView(now){
   viewTimes.push(now);while(viewTimes.length>60||viewTimes.length>2&&now-viewTimes[0]>1200)viewTimes.shift();
@@ -271,11 +290,11 @@ function liveView(current){
   if(video.readyState>=2&&!busyCamera&&(currentFilter==='ninguno'||portraitEngine==='neural'&&currentFilter==='retrato')){
     if(currentFilter==='retrato'&&!comparing&&!analyzingReference){
       if(!neuralPortrait.enabled&&!neuralPortrait.photoOnly)ensureNeuralEngine();
-      const now=performance.now();drawNeuralResult();lastNeuralDraw=now;
+      const now=performance.now();drawNeuralResult();renderMs=performance.now()-now;if(renderMs>25)densePausedUntil=now+5000;lastNeuralDraw=now;
     }else{referenceFace.rendered=false;neuralView?.hide();skinTone?.hide();}
     recordView(performance.now());
   }
-  if(video.requestVideoFrameCallback)video.requestVideoFrameCallback(()=>liveView(current));else setTimeout(()=>liveView(current),33);
+  requestAnimationFrame(()=>liveView(current));
 }
 function drawFrame(source) {
   if(!stream || busyCamera || !source) return;
@@ -320,7 +339,7 @@ async function ensureNeuralEngine(){
     updateNeuralStatus();
   }finally{backendChecking=false;}
 }
-function neuralViewSettings(trackingPoints=null){const fast=!capturePreparing&&$('#reference-auto-response').checked&&neuralMotion.isMoving(performance.now());return {identityLock:true,shape:referenceFace.shape,opacity:referenceFace.opacity,eyes:referenceFace.eyes,mouth:referenceFace.mouth,forehead:referenceFace.forehead,chin:referenceFace.chin,softness:referenceFace.softness,colorMode:$('#reference-color-mode').value,colorMix:Number($('#reference-color-mix').value)/100,cameraTone:currentCameraTone(trackingPoints),dense:$('#reference-surface').value==='dense'&&!fast,motion:$('#reference-motion').checked,liveMouth:$('#reference-live-mouth').checked};}
+function neuralViewSettings(trackingPoints=null){const fast=!capturePreparing&&$('#reference-auto-response').checked&&neuralMotion.isMoving(performance.now());return {identityLock:true,shape:referenceFace.shape,opacity:referenceFace.opacity,eyes:referenceFace.eyes,mouth:referenceFace.mouth,forehead:referenceFace.forehead,chin:referenceFace.chin,softness:referenceFace.softness,colorMode:$('#reference-color-mode').value,colorMix:Number($('#reference-color-mix').value)/100,cameraTone:currentCameraTone(trackingPoints),dense:$('#reference-surface').value==='dense'&&!fast&&(capturePreparing||!$('#reference-auto-response').checked||performance.now()>densePausedUntil),motion:$('#reference-motion').checked,liveMouth:$('#reference-live-mouth').checked};}
 function drawNeuralResult(capture=false){
   const source=capture?frame:{width:overlay.width,height:overlay.height,video,mirror:facing==='user'};drawSkinTone(capture?ctx:null,source,capture);
   const current=neuralMotion.predict(performance.now()),result=neuralPortrait.select(current,overlay.width,performance.now(),referenceViews.reference||referenceFace.choose(current),overlay.height);
@@ -403,6 +422,7 @@ async function prepareNeuralPhoto(){
     const reference=referenceViews.reference||referenceFace.choose(shot.points),pose=FacePose.basis(shot.points,overlay.width);
     let result=neuralPortrait.select(shot.points,overlay.width,performance.now(),reference,overlay.height);
     if(result&&!result.referencePhoto&&Math.abs(pose.yaw-(result.yaw||0))>.18)result=null;
+    if(neuralPortrait.engineInfo?.restoration_available&&$('#reference-restoration').value!=='off')result=null;
     if(!result){
       if(!neuralPortrait.enabled)throw new Error(neuralMessage||'Enciende el motor de intercambio antes de tomar la foto.');
       if(neuralPortrait.neutralSamples<3)throw new Error('Termina la calibración de la IA antes de tomar la foto.');
@@ -545,7 +565,7 @@ async function preparePortraitBackground(ai){
     if(ai){
       if(!neuralMotion.current){status.textContent='Mira a la cámara antes de generar el fondo.';return;}
       if(!(await neuralPortrait.available())||!neuralPortrait.engineInfo.background_available){status.textContent='Instala LaMa con instalar-relleno-ia.bat, reinicia el motor y comprueba el túnel.';return;}
-      if(!neuralPortrait.engineInfo.background_safe){status.textContent='Actualiza y reinicia el motor de la PC a 1.13 para usar el relleno seguro. Capturar fondo sigue disponible.';return;}
+      if(!neuralPortrait.engineInfo.background_safe){status.textContent='Actualiza y reinicia el motor de la PC con esta entrega para usar el relleno seguro. Capturar fondo sigue disponible.';return;}
       const deadline=performance.now()+110000;
       while(neuralPortrait.busy&&performance.now()<deadline){status.textContent='Esperando a que termine la generación actual…';await new Promise(r=>setTimeout(r,200));if(current!==generation||!stream)return;}
       if(neuralPortrait.busy)throw new Error('El motor sigue ocupado. Vuelve a intentarlo al terminar.');
@@ -621,8 +641,11 @@ function configureNeuralQuality(){
   if(avatar){select.value='balanced';select.options[0].textContent='LivePortrait · 512 nativos'+(neuralPortrait.engineInfo.gesture_retargeting?' · Gestos IA':'');neuralPortrait.faceSize=512;return;}
   select.options[0].textContent=native===256?'256 nativo · 1 pasada':'Equilibrado · 1 pasada de 128';
   select.options[1].textContent=native===256?'Más detalle · 4 pasadas de 256':'Más detalle · 4 pasadas de 128';
+  neuralPortrait.maxFps=Number($('#reference-fps').value);
   neuralPortrait.faceSize=select.value==='detail'?(native===256?640:480):(native===256?448:320);
 }
 $('#reference-identity').disabled=false;$('#reference-quality').disabled=false;$('#head-settings').classList.add('hidden');$('#local-processing-note').classList.remove('hidden');$('#local-processing-note').textContent='Intercambio neuronal utiliza el motor de tu PC. La piel visible se unifica localmente.';configureNeuralQuality();
+$('#reference-tracker').addEventListener('change',event=>{neuralTracker.setDelegate(event.target.value);clearTracking();});
+$('#reference-fps').addEventListener('change',()=>{neuralPortrait.maxFps=Number($('#reference-fps').value);stream?.getVideoTracks()[0]?.applyConstraints({frameRate:{ideal:neuralPortrait.maxFps,max:60}}).catch(()=>{});});
 $('#reference-quality').addEventListener('change',()=>{configureNeuralQuality();neuralPortrait.reset(true);neuralView?.reset();});
 cameraControls(false);

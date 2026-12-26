@@ -15,3 +15,5 @@ dialog{background:#1d2027;color:var(--text);border:1px solid #4a4b59;border-radi
 .version-label{font-size:.72rem;color:var(--muted,#aaa);border:1px solid #ffffff25;border-radius:99px;padding:.25rem .55rem;white-space:nowrap;order:5;margin-left:auto}@media(max-width:520px){.version-label{font-size:.65rem;padding:.2rem .4rem}}
 
 .skin-tone-layer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;z-index:1}
+/* Los cuatro contadores también caben en teléfonos y ventanas estrechas. */
+.performance-bar{flex-wrap:wrap}

@@ -10,6 +10,7 @@ import time
 import cv2
 import numpy as np
 import onnxruntime as ort
+from cuda_libraries import prepare_cuda_libraries
 
 FILES={'feature':'live_portrait_feature_extractor.onnx','motion':'live_portrait_motion_extractor.onnx','generator':'live_portrait_generator.onnx','stitch':'live_portrait_stitcher.onnx'}
 
@@ -65,7 +66,7 @@ class PortraitAnimator:
         for provider,options in plan:
             candidate={}
             try:
-                if provider=='CUDAExecutionProvider' and os.name=='nt' and hasattr(ort,'preload_dlls'):ort.preload_dlls()
+                if provider=='CUDAExecutionProvider':prepare_cuda_libraries(ort)
                 providers=[(provider,options),'CPUExecutionProvider'] if provider!='CPUExecutionProvider' else [provider]
                 for key,name in FILES.items():
                     candidate[key]=ort.InferenceSession(str(Path(folder)/name),sess_options=options_factory(provider=='DmlExecutionProvider'),providers=providers)

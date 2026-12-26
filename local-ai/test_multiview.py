@@ -45,7 +45,9 @@ class MultiViewTests(unittest.TestCase):
             a=k/len(OVAL)*2*np.pi;p[i]=[320+120*np.sin(a),230-155*np.cos(a)]
         p[[33,133,263,362,1,61,291]]=[[240,180],[280,180],[400,180],[360,180],[320,240],[280,300],[360,300]]
         _,jpeg=cv2.imencode('.jpg',np.full((480,640,3),120,np.uint8));data='data:image/jpeg;base64,'+base64.b64encode(jpeg).decode()
-        out=e.frame('token',data,p,{'transport':'patch','quality':'balanced','color':0,'detail':0})
+        from unittest.mock import patch
+        with patch('engine.inward_face_mask',side_effect=AssertionError('Máscara CPU descartada')):
+            out=e.frame('token',data,p,{'transport':'patch','quality':'balanced','color':0,'detail':0})
         self.assertEqual(out['transport'],'patch');self.assertEqual(out['texture_size'],256);self.assertEqual(out['reference_views'],3);self.assertEqual(len(out['affine']),6)
         matrix=np.asarray(out['affine']).reshape(2,3);mapped=transform(p,matrix);self.assertTrue(np.isfinite(mapped).all())
         self.assertIsNone(out['layer']);self.assertEqual(out['matte_kind'],'mesh')
@@ -59,6 +61,8 @@ class MultiViewTests(unittest.TestCase):
         self.assertNotIn('image',e.sources['token'][0])
 
     def test_benchmark_counts_only_measured_inference_and_reports_limit(self):
-        r=summarize([20,40,30]);self.assertEqual(r['median_ms'],30);self.assertEqual(r['inference_fps'],33.33);self.assertTrue(r['supports_30_inference_fps'])
+        r=summarize([20,40,30]);self.assertEqual(r['median_ms'],30);self.assertEqual(r['inference_fps'],33.33);self.assertEqual(r['p95_ms'],40);self.assertFalse(r['supports_30_inference_fps'])
+        self.assertTrue(summarize([11,12,13])['supports_60_inference_fps'])
+        self.assertFalse(summarize([11,12,18])['supports_60_inference_fps'])
         self.assertFalse(summarize([100,110,120])['supports_30_inference_fps'])
         with self.assertRaises(ValueError):summarize([0])

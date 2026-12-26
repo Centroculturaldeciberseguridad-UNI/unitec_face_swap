@@ -4,3 +4,4 @@ onnx==1.17.0
 onnxruntime==1.21.1
 fastapi==0.115.12
 uvicorn==0.34.2
+-r requirements-stream.txt

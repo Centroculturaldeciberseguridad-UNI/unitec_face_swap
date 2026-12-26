@@ -32,10 +32,14 @@
   return inside&&fit>.72&&fit<1.36&&previous.cropped?previous:candidate;
  }
  function same(a,b){return !!a&&!!b&&['x','y','width','height','outputW','outputH','sourceW','sourceH'].every(k=>a[k]===b[k]);}
+ function sameViewport(a,b){
+  if(!a||!b||a.outputW!==b.outputW||a.outputH!==b.outputH)return false;
+  return [['x','sourceW'],['width','sourceW'],['y','sourceH'],['height','sourceH']].every(([v,size])=>Math.abs(a[v]/a[size]-b[v]/b[size])<1e-8);
+ }
  function usable(points,width,height){
   if(points?.length<468||!points?.every(p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y)&&Number.isFinite(p?.z??0)&&p.x>-.5&&p.x<1.5&&p.y>-.5&&p.y<1.5))return false;
   const span=Math.hypot((points[33].x-points[263].x)*width,(points[33].y-points[263].y)*height),heightPx=Math.hypot((points[10].x-points[152].x)*width,(points[10].y-points[152].y)*height);
   return span>=3&&heightPx>=12&&span<width*1.1&&heightPx<Math.max(width,height)*1.5;
  }
- const api={plan,restore,sequence,same,usable};root.TrackingRegion=api;if(typeof module!=='undefined')module.exports=api;
+ const api={plan,restore,sequence,same,sameViewport,usable};root.TrackingRegion=api;if(typeof module!=='undefined')module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

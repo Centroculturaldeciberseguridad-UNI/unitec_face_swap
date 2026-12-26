@@ -23,8 +23,10 @@ class APIAuthMiddleware:
     def __init__(self, app, auth):self.app,self.auth=app,auth
 
     async def __call__(self, scope, receive, send):
-        if scope['type']!='http':return await self.app(scope,receive,send)
+        if scope['type'] not in ('http','websocket'):return await self.app(scope,receive,send)
         if not self.auth.permits(Headers(scope=scope).get('authorization','')):
+            if scope['type']=='websocket':
+                await send({'type':'websocket.close','code':1008});return
             response=JSONResponse({'detail':'Se requiere una clave privada válida.'},status_code=401,headers={'WWW-Authenticate':'Bearer','Cache-Control':'no-store'})
             return await response(scope,receive,send)
         async def private_send(message):

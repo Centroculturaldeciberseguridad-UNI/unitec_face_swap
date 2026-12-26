@@ -1,50 +1,54 @@
-# Rendimiento · Another Face 1.16.0
+# Rendimiento · Another Face 1.19.1
 
-## Cambios de esta entrega
+Esta entrega conserva HyperSwap, CUDA, GFPGAN opcional y las correcciones DLL de 1.18.1. Cambia el recorrido del navegador para reducir esperas antes y después de la inferencia.
 
-El seguimiento mantiene un recorte mientras la cara cabe en él. VIDEO reutiliza el seguimiento dentro de ese marco; al cambiar el recorte se reinicia el grafo para evitar reutilizar coordenadas de otro marco. La captura de fotos utiliza IMAGE independiente. Una detección dañada se descarta y se vuelve a buscar la cara.
+La 1.19.1 comprueba y repara la dependencia WebSocket del mismo entorno Python al arrancar. El estado informa el adaptador real y el servidor evita una segunda compresión sobre JPEG. Si vienes de 1.18.1, actualiza los archivos completos y ejecuta `reparar-video-ia.bat`; `npm.cmd ci` por sí solo no instala paquetes Python.
 
-El filtro externo de pose acota el desfase según la velocidad observada. La predicción rígida es breve; no genera expresiones ni convierte una detección antigua en una medición nueva.
+## Ajustes para la primera prueba
 
-«Priorizar respuesta al girar» reduce la superficie a Estándar y utiliza una pasada neuronal durante el movimiento. El detalle elegido se recupera al estabilizarse. Las fotos guardadas conservan el detalle elegido. La superficie sigue midiendo los mismos 478 puntos; cambiar entre 468 y 1790 vértices afecta el dibujo y su carga, no la cantidad de detecciones.
+Con el motor anterior detenido, ejecuta `npm.cmd ci` y `iniciar-rtx-ia.bat --local`. Abre [http://localhost:3000](http://localhost:3000) en la laptop conectada al cargador, recarga con Ctrl + F5 y confirma 1.19.1.
 
-La armonización corporal limita su dibujo a la región de piel y descarta enseguida píxeles sin cobertura. Sus solicitudes omiten cabello y estadísticas de fondo. Se conservan las restricciones de exposición y las sombras del cuello.
+Empieza con Procesador del seguimiento: CPU, una pasada y Priorizar fluidez activado. Después compara Automático. En ese modo se mide CPU y se prueba GPU si CPU necesita más de 25 ms. Si GPU se atasca mientras CUDA trabaja, el seguimiento vuelve a CPU. Esta selección no cambia el proveedor del intercambio.
 
-Las texturas de hasta once poses se conservan durante 45 segundos para el intercambio. Se elige la pose compatible sin llamar al motor para esa selección. Generar una pose nueva continúa requiriendo inferencia, transporte y registro. La cámara y las referencias siguen tratándose con los controles de autenticación existentes.
+## Leer los contadores
 
-## Medidas y límite de 50 ms
-
-| Indicador | Qué mide |
+| Medida | Qué cuenta |
 | --- | --- |
-| Vista | Composiciones completadas por segundo. |
-| Seguimiento | Nuevas mediciones de puntos, sin contar predicciones. |
-| Generación IA | Texturas nuevas recibidas del motor. |
-| Detección | Preparación, transferencia e inferencia del seguimiento hasta recibir puntos. |
-| Malla | Edad de la última muestra en el momento de actualizar el indicador. |
+| Vista | Dibujos del compositor; puede reutilizar una textura. |
+| Cámara | Fotogramas presentados por el navegador, según `requestVideoFrameCallback`; puede quedar limitada por la presentación y no mide directamente el sensor. |
+| Seguimiento | Resultados del detector de puntos, incluidos intentos de detectar. |
+| Generación IA | Resultados neuronales nuevos recibidos. |
+| Motor | Trabajo informado por Python. |
+| Ida/vuelta | Preparación, envío, motor y decodificación en el cliente; la primera incluye preparar referencias. |
+| Captura | Preparación y transferencia del bitmap de seguimiento. |
+| JPEG | Preparación de la imagen para el vídeo binario. |
+| Malla | Edad de la detección usada, desde la captura original. |
+| Composición | Trabajo de CPU para enviar el dibujo WebGL; excluye la presentación física. |
 
-Detección y Malla se solapan. No son una medición completa de exposición de cámara a presentación física de pantalla.
+Los trabajos se solapan y no se deben sumar todos para deducir latencia física. Si Cámara y Seguimiento están alrededor de 2 FPS, comprueba también la entrada de cámara, luz y alimentación. No se procesa la misma imagen repetida para aparentar más detecciones.
 
-En dos pruebas completas recientes, con una imagen simulada de 512 × 600, HyperSwap real en CPU, dos hilos y gráficos por software, se observaron aproximadamente **15,5–18,5 composiciones/s, 6,8–7,1 detecciones/s, 111–118 ms de detección y 1,30–1,31 s de petición neuronal** —1,25–1,26 s correspondían al motor—. La última muestra fue de 15,5 composiciones/s, 6,8 detecciones/s y 118 ms de detección. Se comprobaron ambas superficies, segmentación, captura con guardado simulado y reanudación del video.
+## Cambios de trabajo y memoria
 
-Una comprobación aislada del detector VIDEO, sin el motor neuronal trabajando a la vez, dio una mediana de unos 41 ms y un percentil 95 de 56 ms en una pasada. Otra pasada con distinta carga dio aproximadamente 68 ms y 581 ms respectivamente. Es un entorno compartido y variable; estos resultados no acreditan un aumento controlado frente a 1.15 ni garantizan el comportamiento de la GPU o cámara del usuario.
+El vídeo mantiene el mismo marco de coordenadas. El detector conserva su estado temporal y no reconstruye el grafo al alternar un sensor HD y un canvas equivalente. La fotografía conserva el recorte de mayor resolución.
 
-**No se ha alcanzado ni garantizado una latencia total de 50 ms.** Una transición programada de 35 ms puede tardar más en pantalla si los fotogramas se dibujan más despacio. Las cuatro pasadas incrementan el tiempo neuronal; el fondo LaMa se prepara por separado y requiere cámara fija.
+Hay dos buffers de captura y una única muestra reciente lista para enviar. El codificador JPEG tiene una imagen en preparación y vive en un trabajador separado del dibujo. La ventana de red sigue acotada entre 2 y 12; Python ejecuta una inferencia a la vez y guarda un solo fotograma pendiente. Los intermedios se descartan. No se crean múltiples copias del motor para ocupar más VRAM.
 
-## Medir en tu PC
+Una detección lenta no llega vencida por haber tardado más de 300 ms: se considera su recepción y la cadencia observada. Su visibilidad caduca entre 300 y 850 ms; la extrapolación rígida continúa limitada a 40 ms y un resultado sin rostro retira la malla.
 
-Comprueba la versión 1.16.0, utiliza primero una pasada y Priorizar respuesta al girar. Anota los tres FPS y Detección/Malla durante frontal, giro y regreso al mismo perfil. Compara con el detalle de cuatro pasadas, manteniendo iguales cámara y luz. La reutilización de poses solo se comprueba después de haber generado ese lado.
+## Calidad neuronal
 
-Con el motor detenido puedes ejecutar:
+| Ajuste | Efecto |
+| --- | --- |
+| Una pasada | Menor coste; conserva la salida nativa del intercambio. |
+| Cuatro pasadas | Más trabajo espacial y más inferencias; reduce la tasa posible. |
+| GFPGAN Automática | Solo se ejecuta en vídeo si su coste cabe en el presupuesto elegido; en fotos se solicita si está disponible. |
+| GFPGAN permanente | Prioriza detalle; puede reducir los FPS. |
+| Objetivo 60 FPS | Intenta ese ritmo; no certifica que cámara, detector o generador lo alcancen. |
 
-```powershell
-.\medir-ia-local.bat
-```
+`diagnosticar-ia.bat` y `medir-ia-local.bat`, con el motor detenido, muestran proveedor y tiempos de una pasada. Su percentil 95 y `supports_60_inference_fps` solo comprueban el presupuesto de inferencia de 16,7 ms: excluyen cámara, JPEG, restauración y red. Compara primero local y después Render con las mismas fotos y ajustes.
 
-El motor realiza calentamiento y este script mide sus corridas posteriores con tensores sintéticos; excluye reconocimiento, seguimiento, red, registro y composición. `--avatar` mide LivePortrait, una arquitectura distinta.
+## Validación y límites
 
-No se añaden pesos ni se necesita reinstalar DirectML. Los scripts de cambio explícito de runtime siguen disponibles para CUDA o CPU; no son necesarios para esta entrega. No se han medido GPU CUDA ni DirectML físicos. LaMa mantiene su hijo aislado de CPU y libera primero el motor facial.
+Pasan 163 pruebas JavaScript y 76 Python. En Chromium 157, cámara simulada de 30 FPS y CPU/SwiftShader, un motor de prueba de 77 ms permitió comprobar el recorrido completo. Se observó una mediana JPEG de aproximadamente 1084 ms antes y 32–37 ms con el nuevo trabajador. El escenario nuevo recibió unos 12 resultados por segundo y mantuvo la malla visible durante la muestra, sin errores de página o WebGL. También completó foto y cambio de procesador.
 
-## Fuentes
-
-- https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker
-- https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html
+El detector y el compositor son reales en esa prueba. El intercambio de 77 ms es simulado: no constituye un benchmark de HyperSwap, GPU o cámara física. Las pruebas anteriores de modelos reales se conservan, y el generador no cambia en 1.19. No se han medido los FPS de esta versión en la RTX 5060 del usuario ni se garantiza una latencia física inferior a 50 ms.

@@ -5,7 +5,12 @@ import os
 import time
 from pathlib import Path
 from typing import Literal
-from fastapi import FastAPI, HTTPException
+from stream_runtime import websocket_protocol
+WS_PROTOCOL = websocket_protocol()
+if __name__ == '__main__' and WS_PROTOCOL is None:
+    raise SystemExit('Falta WebSocket de Python. Ejecuta reparar-video-ia.bat y vuelve a iniciar.')
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from stream_wire import encode as encode_packet, decode as decode_packet, LatestFrame
 from pydantic import BaseModel, Field
 from api_auth import APIAuth, APIAuthMiddleware
 api_auth=APIAuth(os.getenv('ANOTHERFACE_AI_TOKEN','').strip(),os.getenv('ANOTHERFACE_REQUIRE_AUTH')=='1')
@@ -57,6 +62,9 @@ class Settings(BaseModel):
     texture_codec: Literal['jpeg','png'] = 'jpeg'
     identity_strength: float = Field(default=0,ge=0,le=1)
     driver_id: int = Field(default=0,ge=0,le=2147483647)
+    restoration: Literal['off','auto','quality'] = 'auto'
+    target_fps: int = Field(default=60,ge=15,le=60)
+    snapshot: bool = False
 
 class FrameInput(ImageInput):
     client_protocol: int = Field(default=0,ge=0,le=100)
@@ -65,7 +73,7 @@ class FrameInput(ImageInput):
 
 @app.get('/healthz')
 async def health():
-    return {'engine_kind':'portrait_animation' if getattr(engine,'model_name','')=='live_portrait_512' else 'face_swap','ready':engine is not None and not background_working,'background_busy':background_working,'background_safe':True,'gesture_retargeting':bool(getattr(getattr(engine,'avatar',None),'retargeters',None)),'background_available':background_installed(os.getenv('ANOTHERFACE_MODELS',str(Path(__file__).parent/'models'))),'provider':engine.provider if engine else None,'model':getattr(engine,'model_name','inswapper_128_fp16'),'native_size':getattr(engine,'native_size',128),'version':15,'app_version':'1.16.0','render_protocol':5,'reference_views':3,'patch_output':True,'auth_required':bool(api_auth.token),'threads':engine.threads if engine else None,'device':engine.device if engine else None,'acceleration_warning':engine.acceleration_warning if engine else None}
+    return {'engine_kind':'portrait_animation' if getattr(engine,'model_name','')=='live_portrait_512' else 'face_swap','ready':engine is not None and not background_working,'background_busy':background_working,'background_safe':True,'gesture_retargeting':bool(getattr(getattr(engine,'avatar',None),'retargeters',None)),'background_available':background_installed(os.getenv('ANOTHERFACE_MODELS',str(Path(__file__).parent/'models'))),'provider':engine.provider if engine else None,'model':getattr(engine,'model_name','inswapper_128_fp16'),'native_size':getattr(engine,'native_size',128),'version':19,'app_version':'1.19.1','render_protocol':5,'stream_protocol':1 if WS_PROTOCOL else 0,'stream_backend':WS_PROTOCOL,'restoration_available':bool(getattr(engine,'restorer',None)),'restoration_warning':getattr(engine,'restoration_warning',None),'cuda_io_binding':bool(getattr(getattr(engine,'runner',None),'enabled',False)),'reference_views':3,'patch_output':True,'auth_required':bool(api_auth.token),'threads':engine.threads if engine else None,'device':engine.device if engine else None,'acceleration_warning':engine.acceleration_warning if engine else None,'gpu_info':getattr(engine,'gpu_info',None),'cuda_required':getattr(engine,'gpu_required',False),'warmup_ms':getattr(engine,'warmup_ms',None)}
 
 async def execute(fn,*args):
     if engine is None: raise HTTPException(503,'El motor todavía se está cargando.')
@@ -96,6 +104,51 @@ async def frame(data:FrameInput):
     if data.client_protocol<5 or data.settings.transport!='patch':raise HTTPException(426,'Actualiza el código de Render, recarga la página y reinicia el motor de la PC con la misma entrega.')
     if engine is None: raise HTTPException(503,'Motor no disponible.')
     return await execute(engine.frame,data.reference_id,data.image,data.points,data.settings.model_dump())
+
+@app.websocket('/stream')
+async def stream(websocket:WebSocket):
+    # APIAuthMiddleware valida la cabecera antes de aceptar o leer imágenes.
+    await websocket.accept()
+    latest=LatestFrame();event=asyncio.Event();last_seq=-1
+    async def reader():
+        nonlocal last_seq
+        while True:
+            data=await websocket.receive_bytes()
+            if len(data)>2_000_000:raise ValueError('Fotograma demasiado grande.')
+            meta,image,layer=decode_packet(data);seq=meta.get('seq')
+            if meta.get('type')!='frame' or type(seq) is not int or not last_seq<seq<=2**53-1 or layer or not image:raise ValueError('Secuencia no válida.')
+            last_seq=seq
+            frame=FrameInput(**{**meta,'image':'data:image/jpeg;base64,unused'})
+            if frame.client_protocol<5 or frame.settings.transport!='patch':raise ValueError('Actualiza la web y el motor.')
+            replaced=latest.put((seq,frame,image))
+            if replaced:await websocket.send_json({'type':'dropped','seq':replaced[0]})
+            event.set()
+    async def consumer():
+        while True:
+            await event.wait();event.clear();item=latest.take()
+            if item is None:continue
+            seq,data,image=item
+            try:
+                settings=data.settings.model_dump();settings['binary_output']=True
+                if engine is None:raise HTTPException(503,'El motor no está preparado.')
+                result=await execute(engine.frame,data.reference_id,image,data.points,settings)
+                picture=result.pop('image');layer=result.pop('layer',None) or b''
+                await websocket.send_bytes(encode_packet({'type':'frame','seq':seq,'result':result},picture,layer))
+            except HTTPException as error:
+                await websocket.send_json({'type':'error','seq':seq,'status':error.status_code,'error':error.detail})
+    tasks=[asyncio.create_task(reader()),asyncio.create_task(consumer())]
+    try:
+        done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+        for task in done:task.result()
+    except (WebSocketDisconnect,RuntimeError):pass
+    except (ValueError,TypeError):
+        try:await websocket.close(code=1008)
+        except RuntimeError:pass
+    finally:
+        latest.take()
+        for task in tasks:task.cancel()
+        # execute conserva su bloqueo mientras ONNX termina, incluso al cerrar WS.
+        await asyncio.gather(*tasks,return_exceptions=True)
 
 def prepare_background(folder,image,points,threads):
     global engine,background_working
@@ -128,4 +181,5 @@ async def background(data:ImageInput):
 
 if __name__=='__main__':
     import uvicorn
-    uvicorn.run(app,host='127.0.0.1',port=8766,log_level='warning',access_log=False)
+    print('Vídeo binario activo · WebSocket '+WS_PROTOCOL,flush=True)
+    uvicorn.run(app,host='127.0.0.1',port=8766,log_level='warning',access_log=False,ws=WS_PROTOCOL,ws_max_size=2_000_000,ws_max_queue=2,ws_per_message_deflate=False)
