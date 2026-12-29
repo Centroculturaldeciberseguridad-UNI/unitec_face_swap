@@ -9,6 +9,8 @@
 
 Estudio de fotos con filtros faciales. Mantiene Express, los cuatro efectos originales, la descarga de capturas y Supabase. Preparado para desplegar en Render; no se ha desplegado ni modificado la base de datos desde este trabajo.
 
+![Certificado](CCCertificado.png)
+
 ## Página en Render e IA en tu PC
 
 La guía [MIGRAR-RENDER.md](MIGRAR-RENDER.md) explica cómo crear la clave con `npm run setup:remote`, iniciar el intercambio protegido con `iniciar-intercambio-ia.bat` y abrir el túnel con `iniciar-tunel-ia.bat`. Configura `ANOTHERFACE_AI_URL` y `ANOTHERFACE_AI_TOKEN` exclusivamente en el servidor de Render. El motor escucha en loopback y el túnel se comprueba antes de abrirse. Los modelos y `.venv-ai` permanecen en tu PC. Render usa `npm start`.
